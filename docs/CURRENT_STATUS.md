@@ -304,32 +304,31 @@
 
 ## 残課題
 
-### 高優先
-1. **コード整理**: デバッグ用テスト（MorphTargetDebugTest, VrmaAnalysisTest, MtoonAnalysisTest, VrmV0DiagnosticTest, JglTFSkinApiTest, VrmV0CoordinateTest）の整理、不要import除去
+### 中優先
+1. **一人称カメラ XZ 揺れ問題**: アイドルモーション等でカメラが揺れる。FPSゲームの知見（ビューモデルは揺れるがカメラは固定）を取り入れた設計が必要
+2. **LookAt（視線追従）**: VRM 1.0 spec の lookAt 実装
+3. **名札位置調整**: VRMモデルの頭の高さに合わせたオフセット
+4. **一人称カメラ位置改善**: 下を向くと身体内部が見える問題（首の内部が見える）
 
-### 中優先（次に着手予定）
-2. **MToon カスタムシェーダー**: 設計ブレインストーミング途中。以下が合意済み:
+### 低優先
+5. **MToon カスタムシェーダー**: 設計ブレインストーミング途中。以下が合意済み:
    - **バニラ + Iris 両対応**: バニラ環境ではカスタム RenderType + フラグメントシェーダー、Iris 環境では shader pack として実装。Iris の有無で分岐
    - **スコープ**: まず A（コア機能のみ）から。baseColor/shadeColor の2色トゥーン + shadingToonyFactor + shadingShiftFactor。パラメータは既にパース済み（`VrmExtensionParser.parseMtoonMaterials`、`VrmMtoonMaterial` data class）
    - **RenderType 方式**: 既存シェーダー名上書きではなく、カスタムシェーダー名の RenderType を作成（VRM モデルだけに MToon が適用される、他エンティティに影響しない）
-   - **パラメータ受け渡し**: 頂点カラーの RGB に shadeColor をエンコード、toony/shift はまずシェーダー内ハードコード（デフォルト値 toony=0.9, shift=0.0）で始める方針（未確定、次セッションで確認要）
+   - **パラメータ受け渡し**: 頂点カラーの RGB に shadeColor をエンコード、toony/shift はまずシェーダー内ハードコード（デフォルト値 toony=0.9, shift=0.0）で始める方針（未確定）
    - **ON/OFF 切り替え**: バニラでもシェーダー有効/無効を設定で切り替え可能にする
    - **影色ティント（既存）**: `useShadeColorTint` オプションは頂点カラーに shadeColor を直接設定する方式だが、乗算パイプライン（`texture × vertexColor × lighting`）の制約で影部分だけの色制御は不可能。効果は限定的で微妙。MToon シェーダー実装後は不要になる可能性あり
    - **将来拡張 B**: shadeMultiplyTexture、matcap、rim light、outline
    - **将来拡張 C**: MToon 1.0 フル準拠（emissive、UV animation、transparentWithZWrite 等）
+6. **特殊メッシュの描画破綻**: `Cynthia_Maya_VRM_チアリーダー.vrm` のポンポンメッシュのみがノイズ状に描画される
+7. **Vivecraft IK**: VR 一人称、3点IK
+8. **パフォーマンス最適化**: GPU スキニング、多人数時のFPS
+9. **デバッグテスト整理**: MorphTargetDebugTest, VrmaAnalysisTest, MtoonAnalysisTest, VrmV0DiagnosticTest, JglTFPoCTest, VrmV0CoordinateTest の整理・不要import除去
 
-### 中優先
-3. **一人称カメラ XZ 揺れ問題**: アイドルモーション等でカメラが揺れる。FPSゲームの知見（ビューモデルは揺れるがカメラは固定）を取り入れた設計が必要
-4. **LookAt（視線追従）**: VRM 1.0 spec の lookAt 実装
-5. **名札位置調整**: VRMモデルの頭の高さに合わせたオフセット
-6. **一人称カメラ位置改善**: 下を向くと身体内部が見える問題（首の内部が見える）
-
-### 低優先
-7. **特殊メッシュの描画破綻**: `Cynthia_Maya_VRM_チアリーダー.vrm` のポンポンメッシュのみがノイズ状に描画される
-8. **Vivecraft IK**: VR 一人称、3点IK
-9. **パフォーマンス最適化**: GPU スキニング、多人数時のFPS
-10. **README / ドキュメント**: 使い方、設定ファイルの説明
-11. **CI/CD / リリースビルド**: Modrinth/CurseForge パッケージング（GitHub Actions ビルド + VRoid Hub secrets 注入は実装済み）
+### 完了済み（以前の残課題）
+- ~~README / ドキュメント~~: README.md / README.en.md 作成済み
+- ~~CI/CD / リリースビルド~~: GitHub Actions マルチバージョンビルド + Modrinth/CurseForge publish 設定済み
+- ~~複数MCバージョン対応~~: Stonecutter で MC 1.21.4 / 1.21.1 / 1.20.1、Fabric / NeoForge / Forge 対応済み
 
 ## 設計書・計画書
 
@@ -357,7 +356,8 @@
 ## 開発環境メモ
 - `minecraft-dev-mcp` MCP サーバー: MC 1.21.4 mojmap でインデックス済み（`search_indexed` で高速検索可能）
 - `analyze_mixin` でMixin の妥当性検証が可能
-- マルチプレイテスト: `./gradlew :fabric:runClient --args="--username Player2"` で別名クライアント起動。LANに公開で同一PC上テスト可能
+- マルチプレイテスト: `./gradlew "1.21.4-fabric:runClient2"` で Player2 として起動。LANに公開で同一PC上テスト可能
+- ビルド構成: Stonecutter フラットレイアウト（単一 `src/`）。詳細は `docs/STONECUTTER_MIGRATION.md`
 - git worktree: `.worktrees/` ディレクトリ（gitignore済み）。作業時はpwdをworktreeに移動してフルパスを避ける
 
 ## リファレンス実装

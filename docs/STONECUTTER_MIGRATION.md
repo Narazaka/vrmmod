@@ -544,21 +544,57 @@ dryRun.set(project.providers.environmentVariable("DO_PUBLISH").getOrElse("true")
 
 Stonecraft のドキュメント（stonecraft.meza.gg）は「`DO_PUBLISH=true` で公開」と記載しているが、ソースコードの動作はその逆。**ソースコードが正しい。**
 
-### Modrinth per-version environment（2025年6月〜）
+### Modrinth per-version environment（2025年6月〜、未解決）
 
-Modrinth は 2025年6月に environment をプロジェクトレベルからバージョンレベルに変更（[modrinth/code#3701](https://github.com/modrinth/code/pull/3701)）。
+Modrinth は 2025年6月に environment（client_side / server_side）をプロジェクトレベルからバージョンレベルに変更（[modrinth/code#3701](https://github.com/modrinth/code/pull/3701)）。[2025年12月のアナウンス](https://modrinth.com/news/article/streamlined-version-creation/)で正式にバージョンごとの管理に移行済み。
 
-- v2 API にはバージョンごとの environment 設定がない
-- v3 API（experimental）には `environment` ローダーフィールドがある
-- どの publish ツール（mod-publish-plugin, mc-publish, minotaur）も未対応
-- CI で publish 後に v3 API で各バージョンに PATCH する必要がある
+**現状（2026年3月時点）:**
+- v2 API（`/v2/version/{id}`）にはバージョンごとの environment 設定フィールドがない（GET でも PATCH でも）
+- v3 API（experimental、一般利用非推奨）には `environment` ローダーフィールドがある
+- v3 API の公開ドキュメントは存在しない。[modrinth/code#3701](https://github.com/modrinth/code/pull/3701) のソースコードが唯一のリファレンス
+- **どの publish ツールも未対応**（2026年3月時点、ソースコード確認済み）:
+  - `mod-publish-plugin` (modmuss50) v1.1.0 — `CreateVersion` に environment フィールドなし
+  - `mc-publish` (Kira-NT) v3.3.0 — `ModrinthVersionInit` に environment フィールドなし
+  - `minotaur` (modrinth) v2.9.0 — `TemporaryCreateVersionRequest` に environment フィールドなし
+- 3ツールいずれも environment 関連の issue/PR がゼロ
+
+**この mod に適切な environment 値:**
+- `client_only_server_optional`（クライアント必須、サーバーはオプション — マルチプレイ同期に使用）
+- v3 API の environment enum: `client_and_server`, `client_only`, `client_only_server_optional`, `singleplayer_only`, `server_only`, `server_only_client_optional`, `dedicated_server_only`, `client_or_server`, `client_or_server_prefers_both`, `unknown`
+
+**TODO:**
+1. プロジェクト公開後に `curl` で v3 API の PATCH が動くか検証
+2. 動くなら CI に組み込む（`curl -sf "https://api.modrinth.com/v3/version/$VID" -X PATCH -d '{"environment":"client_only_server_optional"}'`）
+3. 動かないなら Modrinth Web UI から手動設定（前回バージョンの設定が自動継承されるとの情報あり）
+
+### CurseForge の注意点
+
+- CurseForge API にはファイル削除エンドポイントがない（upload と update のみ）
+- 同一バージョンを再 publish するとファイルが重複する。バージョン番号を上げて新規リリースすること
+- `build.gradle.kts` の `publishMods.curseforge` で `serverRequired = true` を設定（マルチプレイ同期のため）
+
+### `fabric.mod.json` の `environment` フィールド
+
+`"environment": "*"` に設定済み（`"client"` から変更）。理由:
+- `VrmMod.init()` でサーバー側のパケット登録（`VrmModNetwork.register()`）とプレイヤー切断ハンドラ（`VrmModServer.handlePlayerDisconnect()`）を実行
+- サーバー側でもロードされる必要がある
+- Fabric Loader はこの値を見て mod をどの環境でロードするか決定する
 
 ### リリース手順
 
 ```bash
 # 1. バージョンを設定してタグを打つ
-release 0.1.0          # (release.cmd) gradle.properties書き換え + commit + tag
+release 0.2.0          # (release.cmd) gradle.properties書き換え + commit + tag
 
 # 2. プッシュ → CI が自動で公開
-git push origin master v0.1.0
+git push origin master v0.2.0
 ```
+
+### PowerShell での注意
+
+Gradle タスクに `-P` オプションを渡す場合、PowerShell がハイフンを解釈するため引用符が必要:
+```powershell
+./gradlew release "-Pversion=0.2.0"  # PowerShell
+./gradlew release -Pversion=0.2.0    # bash/cmd は不要
+```
+この問題を避けるため、`release.cmd` / `release.sh` スクリプトを用意した。
