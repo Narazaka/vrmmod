@@ -2,22 +2,18 @@ package net.narazaka.vrmmod.client
 
 import net.narazaka.vrmmod.VrmMod
 import net.narazaka.vrmmod.animation.AnimationConfig
-import net.narazaka.vrmmod.animation.NormalMode
-import net.narazaka.vrmmod.network.SharedModel
 import net.narazaka.vrmmod.network.VrmModClientNetwork
 import net.narazaka.vrmmod.render.VrmPlayerManager
-import net.narazaka.vrmmod.vroidhub.*
+import net.narazaka.vrmmod.vroidhub.VRoidHubModelCache
 import com.mojang.blaze3d.platform.InputConstants
 import dev.architectury.event.events.client.ClientPlayerEvent
 import dev.architectury.event.events.client.ClientTickEvent
 import dev.architectury.platform.Platform
 import dev.architectury.registry.client.keymappings.KeyMappingRegistry
-import net.minecraft.Util
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
 import net.minecraft.network.chat.Component
 import java.io.File
-import java.util.concurrent.CompletableFuture
 
 /**
  * Client-side initialization for the VRM mod.
@@ -44,6 +40,10 @@ object VrmModClient {
         VrmModClientNetwork.register()
         VRoidHubModelCache.deleteLegacyModelFiles(Platform.getGameFolder())
 
+        // The settings screen can be opened before joining a world
+        currentConfig = VrmModConfig.load(Platform.getGameFolder().resolve("config").toFile())
+        ModelSharing.refreshAccount()
+
         // Register keybinding
         KeyMappingRegistry.register(VRM_KEY)
 
@@ -59,6 +59,7 @@ object VrmModClient {
             val configDir = Minecraft.getInstance().gameDirectory.resolve("config")
             val config = VrmModConfig.load(configDir)
             currentConfig = config
+            ModelSharing.onJoin()
 
             when (config.modelSource) {
                 ModelSource.LOCAL -> {
@@ -80,19 +81,26 @@ object VrmModClient {
             VrmMod.logger.info("Unloading all VRM models")
             VrmPlayerManager.clear()
             OwnVRoidHubModel.onQuit()
+            ModelSharing.onQuit()
             net.narazaka.vrmmod.network.MultiplayModelHandler.reset()
         }
 
         // Every second
         var ticks = 0
         ClientTickEvent.CLIENT_POST.register {
-            if (++ticks % 20 == 0) OwnVRoidHubModel.tick(System.currentTimeMillis())
+            if (++ticks % 20 == 0) {
+                val nowMs = System.currentTimeMillis()
+                OwnVRoidHubModel.tick(nowMs)
+                ModelSharing.tick(nowMs)
+            }
         }
     }
 
     /** Shows the message of [key] in the chat. */
-    fun showChat(key: String) {
-        Minecraft.getInstance().gui.chat.addMessage(Component.translatable(key))
+    fun showChat(key: String) = showChat(Component.translatable(key))
+
+    fun showChat(message: Component) {
+        Minecraft.getInstance().gui.chat.addMessage(message)
     }
 
     /** Returns the directory of .vrma files, if used, and the animation config. */
@@ -105,31 +113,5 @@ object VrmModClient {
         if (animDir == null || animDirConfig?.exists() != true) return animDir to AnimationConfig.load(configDir)
         VrmMod.logger.info("Loading animation config from animation dir: {}", animDirConfig.absolutePath)
         return animDir to AnimationConfig.load(animDir)
-    }
-
-    /**
-     * Sends the current player's VRM model info to the server for multiplayer sync.
-     */
-    fun announceModel(modelId: String, scale: Float, normalMode: NormalMode) {
-        val configDir = Minecraft.getInstance().gameDirectory.resolve("config")
-        val vroidConfig = VRoidHubConfig.load(configDir.toPath())
-        if (!vroidConfig.isAvailable) return
-        val selection = resolveSelection(modelId, currentConfig.vroidHubSelection, null)
-        val mayShare = currentConfig.shareOwnModel && selection?.shareable == true
-
-        CompletableFuture.supplyAsync({
-            if (!mayShare) null else VRoidHubAuth.withToken(configDir.toPath(), vroidConfig) { token ->
-                VRoidHubApi.postDownloadLicenseMultiplay(token.accessToken, modelId)
-            }.getOrElse { e ->
-                VrmMod.logger.warn("Failed to get multiplay license: {}", e.message)
-                null
-            }
-        }, Util.ioPool()).thenAccept { license ->
-            if (!VrmModClientNetwork.canServerReceive()) return@thenAccept
-            VrmModClientNetwork.send(license?.let {
-                SharedModel(modelId, it.character_model_version_id, it.id, scale, normalMode, isR18 = true)
-            })
-            VrmMod.logger.info("Announced VRM model to server: {} (license: {})", modelId, license != null)
-        }
     }
 }

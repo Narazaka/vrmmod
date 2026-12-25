@@ -1,5 +1,6 @@
 package net.narazaka.vrmmod.network
 
+import net.narazaka.vrmmod.VrmMod
 import dev.architectury.networking.NetworkManager
 //? if !HAS_CUSTOM_PAYLOAD {
 /*import io.netty.buffer.Unpooled
@@ -41,9 +42,13 @@ object VrmModClientNetwork {
         /*NetworkManager.canServerReceive(ModelAnnouncePayload.PACKET_ID)*/
         //?}
 
-    /** Must only be called while [canServerReceive] is true. */
+    /**
+     * Must only be called while [canServerReceive] is true.
+     *
+     * An invalid model is sent as none, because the server disconnects the player for an over-long ID.
+     */
     fun send(model: SharedModel?) {
-        val payload = ModelAnnouncePayload(model)
+        val payload = ModelAnnouncePayload(model?.takeIf { it.isValid() })
         //? if HAS_CUSTOM_PAYLOAD {
         NetworkManager.sendToServer(payload)
         //?} else {
@@ -51,5 +56,7 @@ object VrmModClientNetwork {
         ModelAnnouncePayload.encode(buf, payload)
         NetworkManager.sendToServer(ModelAnnouncePayload.PACKET_ID, buf)*/
         //?}
+        if (payload.model == model) VrmMod.logger.info("Announced own model to the server: {}", model?.modelId ?: "none")
+        else VrmMod.logger.warn("Announced no model to the server because the ID, license or scale of the own model is invalid")
     }
 }

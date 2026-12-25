@@ -10,9 +10,7 @@ import java.util.concurrent.CompletableFuture
 
 /** Fetches and shows the user's own VRoid Hub model. Must be used on the client thread. */
 object OwnVRoidHubModel {
-    private val state = OwnModelState {
-        VrmModClient.currentConfig.takeIf { it.modelSource == ModelSource.VROID_HUB }?.vroidHubModelId
-    }
+    private val state = OwnModelState { VrmModClient.currentConfig.activeVRoidHubModelId }
 
     /** Running fetches by model ID. */
     private val fetches = mutableMapOf<String, CompletableFuture<Result<ByteArray>>>()
@@ -91,10 +89,7 @@ object OwnVRoidHubModel {
         VrmPlayerManager.unload(action.player)
         VrmPlayerManager.loadFromBytes(
             action.player, action.vrm, "vroidhub:${action.modelId}", animationDir, animationConfig, config.useVrmaAnimation,
-            onLoaded = { vrmState ->
-                state.onShown()
-                VrmModClient.announceModel(action.modelId, vrmState.cachedScale, animationConfig.normalMode)
-            },
+            onLoaded = { state.onShown() },
             onFailed = { state.onShowFailed(System.currentTimeMillis()) },
         )
     }

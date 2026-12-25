@@ -313,8 +313,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
             maxOtherPlayerModelMegabytes = maxOtherPlayerModelMegabytesInput?.value?.toIntOrNull()?.coerceIn(1, 500)
                 ?: oldConfig.maxOtherPlayerModelMegabytes,
         )
-        VrmModClient.currentConfig = newConfig
-        VrmModConfig.save(configDir, newConfig)
+        applyConfig(newConfig)
 
         // Save held item settings to animation config
         val animConfig = AnimationConfig.load(configDir)
@@ -338,11 +337,18 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
         AnimationConfig.save(configDir, newAnimConfig)
 
         reloadModel(newConfig)
-        VrmMod.logger.info("Settings saved")
+        VrmMod.logger.info("Settings applied")
+    }
+
+    private fun applyConfig(config: VrmModConfig) {
+        VrmModClient.currentConfig = config
+        val isSaved = VrmModConfig.save(configDir, config)
+        if (!isSaved && Minecraft.getInstance().player != null) VrmModClient.showChat("vrmmod.config.save_failed")
     }
 
     private fun reloadModel(config: VrmModConfig) {
         OwnVRoidHubModel.resume()
+        ModelSharing.resume()
         val player = Minecraft.getInstance().player ?: return
         VrmPlayerManager.unload(player.uuid)
         when (config.modelSource) {
@@ -390,11 +396,13 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
         val tokenDir = configDir.toPath()
         val gameDir = Minecraft.getInstance().gameDirectory.toPath()
         val ttlMinutes = VrmModClient.currentConfig.vroidHubCacheTtlMinutes
-        CompletableFuture.supplyAsync({
+        val fetch = CompletableFuture.supplyAsync({
             val cached = if (forceRefresh) null else VRoidHubModelCache.loadApiCache(gameDir)?.takeUnless { it.isExpired(ttlMinutes) }
             if (cached != null) VRoidHubAuth.getValidToken(tokenDir, config).map { cached }
             else VRoidHubAuth.withToken(tokenDir, config) { VRoidHubModelCache.fetchApiCache(gameDir, tokenDir, it) }
-        }, Util.ioPool()).thenAccept { result ->
+        }, Util.ioPool())
+        ModelSharing.onFetchingModelLists(fetch)
+        fetch.thenAccept { result ->
             Minecraft.getInstance().execute {
                 result.onSuccess(onFetched).onFailure { e ->
                     if (failureKind(e) == FailureKind.UNAUTHORIZED) {
@@ -491,6 +499,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
                         }
                         VRoidHubAuth.deleteToken(configDir.toPath())
                         VRoidHubModelCache.deleteApiCache(Minecraft.getInstance().gameDirectory.toPath())
+                        ModelSharing.refreshAccount()
                         setupLoginState()
                     }.bounds(275, height - 26, 60, 20).build()
                 )
@@ -521,6 +530,11 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
     }
 
     private fun renderVRoidHub(guiGraphics: GuiGraphics) {
+        ModelSharing.currentBlocker()?.let { blocker ->
+            val lines = font.split(Component.translatable(blocker.messageKey), width / 2 - 10)
+            lines.forEachIndexed { i, line -> guiGraphics.drawString(font, line, width / 2 + 5, 34 + i * font.lineHeight, 0xFFAA00) }
+        }
+
         when (vroidHubState) {
             VRoidHubState.NOT_CONFIGURED -> {
                 guiGraphics.drawCenteredString(font, Component.translatable("vrmmod.vroidhub.not_configured"), width / 2, height / 2 - 20, 0xFF6666)
@@ -617,6 +631,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
             Minecraft.getInstance().execute {
                 result.onSuccess {
                     OwnVRoidHubModel.resume()
+                    ModelSharing.resume()
                     loadModels()
                 }.onFailure { showError(it) }
             }
@@ -694,7 +709,8 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
             modelSource = ModelSource.VROID_HUB,
             vroidHubSelection = selection,
         )
-        VrmModConfig.save(configDir, newConfig); VrmModClient.currentConfig = newConfig
+        applyConfig(newConfig)
+        ModelSharing.onReselected()
         OwnVRoidHubModel.load(Minecraft.getInstance().player?.uuid, redownload = true)
     }
 
