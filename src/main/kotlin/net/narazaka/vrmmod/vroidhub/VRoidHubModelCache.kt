@@ -8,16 +8,6 @@ import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
 
-data class CacheEntry(
-    val versionId: String = "",
-    val filePath: String = "",
-    val downloadedAt: String = "",
-)
-
-data class CacheMetadata(
-    val models: MutableMap<String, CacheEntry> = mutableMapOf(),
-)
-
 /**
  * Cached VRoid Hub API response (model lists + user info).
  * Saved to `cache/vrmmod/vroidhub/api-cache.json`.
@@ -38,61 +28,22 @@ data class ApiResponseCache(
             Duration.between(Instant.parse(fetchedAt), Instant.now()).seconds !in 0..ttlMinutes * 60L
         } catch (_: Exception) { true }
     }
-
-    fun findVersionId(modelId: String): String {
-        return (hearts + accountModels)
-            .firstOrNull { it.id == modelId }
-            ?.latest_character_model_version?.id ?: ""
-    }
 }
 
 object VRoidHubModelCache {
     private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
 
-    fun getCacheDir(gameDir: Path): File {
-        val dir = gameDir.resolve("cache/vrmmod/vroidhub").toFile()
-        dir.mkdirs()
-        return dir
-    }
+    private fun cacheDir(gameDir: Path): File = gameDir.resolve("cache/vrmmod/vroidhub").toFile()
 
-    fun getCachedModel(gameDir: Path, modelId: String, versionId: String): File? {
-        val metadata = loadMetadata(gameDir)
-        val entry = metadata.models[modelId] ?: return null
-        if (versionId.isNotEmpty() && entry.versionId != versionId) return null
-        val file = File(entry.filePath)
-        return if (file.exists()) file else null
-    }
+    fun getCacheDir(gameDir: Path): File = cacheDir(gameDir).also { it.mkdirs() }
 
-    /**
-     * Returns the cached model file regardless of version.
-     * Used when loading at world join without making API calls.
-     */
-    fun getCachedModelAnyVersion(gameDir: Path, modelId: String): File? {
-        return getCachedModel(gameDir, modelId, "")
-    }
-
-    fun cacheModel(gameDir: Path, modelId: String, versionId: String, data: ByteArray): File {
-        val cacheDir = getCacheDir(gameDir)
-        val file = File(cacheDir, "${modelId}_${versionId}.vrm")
-        file.writeBytes(data)
-
-        val metadata = loadMetadata(gameDir)
-        // Remove old version if exists
-        metadata.models[modelId]?.let { old ->
-            if (old.filePath != file.absolutePath) File(old.filePath).delete()
+    /** Deletes the models saved by older versions. */
+    fun deleteLegacyModelFiles(gameDir: Path) {
+        val files = cacheDir(gameDir).listFiles { file -> file.isFile && (file.name.endsWith(".vrm") || file.name == "cache.json") }
+        for (file in files.orEmpty()) {
+            if (!file.delete()) VrmMod.logger.warn("Failed to delete {}", file)
         }
-        metadata.models[modelId] = CacheEntry(
-            versionId = versionId,
-            filePath = file.absolutePath,
-            downloadedAt = java.time.Instant.now().toString(),
-        )
-        saveMetadata(gameDir, metadata)
-        return file
     }
-
-    // ========================================================================
-    // API response cache
-    // ========================================================================
 
     fun loadApiCache(gameDir: Path): ApiResponseCache? {
         val file = apiCacheFile(gameDir)
@@ -144,23 +95,4 @@ object VRoidHubModelCache {
     }
 
     private fun apiCacheFile(gameDir: Path): File = getCacheDir(gameDir).resolve("api-cache.json")
-
-    // ========================================================================
-    // Model file metadata
-    // ========================================================================
-
-    private fun loadMetadata(gameDir: Path): CacheMetadata {
-        val file = getCacheDir(gameDir).resolve("cache.json")
-        if (!file.exists()) return CacheMetadata()
-        return try {
-            gson.fromJson(file.readText(), CacheMetadata::class.java) ?: CacheMetadata()
-        } catch (e: Exception) {
-            CacheMetadata()
-        }
-    }
-
-    private fun saveMetadata(gameDir: Path, metadata: CacheMetadata) {
-        val file = getCacheDir(gameDir).resolve("cache.json")
-        file.writeText(gson.toJson(metadata))
-    }
 }

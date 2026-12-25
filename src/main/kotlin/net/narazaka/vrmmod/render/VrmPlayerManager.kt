@@ -23,7 +23,9 @@ import java.util.concurrent.ConcurrentHashMap
 object VrmPlayerManager {
 
     private val states = ConcurrentHashMap<UUID, VrmState>()
-    private val loading = ConcurrentHashMap<UUID, CompletableFuture<*>>()
+
+    /** Ticket of the load in progress for each player. A load without its ticket here has been cancelled. */
+    private val loading = ConcurrentHashMap<UUID, Any>()
 
     /**
      * Returns the [VrmState] for the given player UUID, or null if not loaded.
@@ -38,24 +40,29 @@ object VrmPlayerManager {
      * Parsing happens off-thread; texture registration and state storage
      * happen on the Minecraft render thread.
      *
+     * Does nothing if a model is already loaded or loading for the player.
+     *
      * @param playerUUID the UUID of the player
      * @param file the VRM file to load
+     * @param onLoaded called on the client thread. An exception in it makes the load fail
+     * @param onFailed called on the client thread. Neither callback is called if the player is unloaded first
      */
-    fun loadFromBytes(playerUUID: UUID, vrmBytes: ByteArray, label: String, animationDir: File? = null, animationConfig: AnimationConfig = AnimationConfig(), useVrmaAnimation: Boolean = true, onLoaded: ((VrmState) -> Unit)? = null) {
-        loadInternal(playerUUID, label, { java.io.ByteArrayInputStream(vrmBytes) }, animationDir, animationConfig, useVrmaAnimation, onLoaded)
+    fun loadFromBytes(playerUUID: UUID, vrmBytes: ByteArray, label: String, animationDir: File? = null, animationConfig: AnimationConfig = AnimationConfig(), useVrmaAnimation: Boolean = true, onLoaded: ((VrmState) -> Unit)? = null, onFailed: ((Throwable) -> Unit)? = null) {
+        loadInternal(playerUUID, label, { java.io.ByteArrayInputStream(vrmBytes) }, animationDir, animationConfig, useVrmaAnimation, onLoaded, onFailed)
     }
 
-    fun loadLocal(playerUUID: UUID, file: File, animationDir: File? = null, animationConfig: AnimationConfig = AnimationConfig(), useVrmaAnimation: Boolean = true, onLoaded: ((VrmState) -> Unit)? = null) {
-        loadInternal(playerUUID, file.name, { file.inputStream() }, animationDir, animationConfig, useVrmaAnimation, onLoaded)
+    fun loadLocal(playerUUID: UUID, file: File, animationDir: File? = null, animationConfig: AnimationConfig = AnimationConfig(), useVrmaAnimation: Boolean = true, onLoaded: ((VrmState) -> Unit)? = null, onFailed: ((Throwable) -> Unit)? = null) {
+        loadInternal(playerUUID, file.name, { file.inputStream() }, animationDir, animationConfig, useVrmaAnimation, onLoaded, onFailed)
     }
 
-    private fun loadInternal(playerUUID: UUID, label: String, inputStreamProvider: () -> InputStream, animationDir: File? = null, animationConfig: AnimationConfig = AnimationConfig(), useVrmaAnimation: Boolean = true, onLoaded: ((VrmState) -> Unit)? = null) {
+    private fun loadInternal(playerUUID: UUID, label: String, inputStreamProvider: () -> InputStream, animationDir: File?, animationConfig: AnimationConfig, useVrmaAnimation: Boolean, onLoaded: ((VrmState) -> Unit)?, onFailed: ((Throwable) -> Unit)?) {
         // Skip if already loaded or currently loading
-        if (states.containsKey(playerUUID) || loading.containsKey(playerUUID)) {
+        val ticket = Any()
+        if (states.containsKey(playerUUID) || loading.putIfAbsent(playerUUID, ticket) != null) {
             return
         }
 
-        val future = CompletableFuture.supplyAsync {
+        CompletableFuture.supplyAsync {
             VrmMod.logger.info("Parsing VRM file for player {}: {}", playerUUID, label)
             val model = inputStreamProvider().use { VrmParser.parse(it) }
 
@@ -69,10 +76,12 @@ object VrmPlayerManager {
             }
 
             Pair(model, clips)
-        }.thenAccept { (model, clips) ->
+        }.whenComplete { parsed, parseError ->
             // Schedule texture registration on the render thread
             Minecraft.getInstance().execute {
+                if (!loading.remove(playerUUID, ticket)) return@execute
                 try {
+                    val (model, clips) = parsed ?: throw parseError.cause ?: parseError
                     val textureLocations = VrmTextureManager.registerTextures(
                         playerUUID,
                         model.textures,
@@ -153,19 +162,14 @@ object VrmPlayerManager {
                         textureLocations.size,
                     )
                     onLoaded?.invoke(state)
-                } catch (e: Exception) {
-                    VrmMod.logger.error("Failed to register VRM textures for player {}", playerUUID, e)
-                } finally {
-                    loading.remove(playerUUID)
+                } catch (e: Throwable) {
+                    VrmMod.logger.error("Failed to load VRM model for player {}", playerUUID, e)
+                    states.remove(playerUUID)
+                    VrmTextureManager.unregisterTextures(playerUUID)
+                    onFailed?.invoke(e)
                 }
             }
-        }.exceptionally { throwable ->
-            VrmMod.logger.error("Failed to parse VRM file for player {}", playerUUID, throwable)
-            loading.remove(playerUUID)
-            null
         }
-
-        loading[playerUUID] = future
     }
 
     /**
@@ -256,7 +260,7 @@ object VrmPlayerManager {
      * Unloads the VRM model and textures for the given player.
      */
     fun unload(playerUUID: UUID) {
-        loading.remove(playerUUID)?.cancel(false)
+        loading.remove(playerUUID)
         states.remove(playerUUID)
         VrmTextureManager.unregisterTextures(playerUUID)
     }
@@ -265,9 +269,7 @@ object VrmPlayerManager {
      * Unloads all VRM models and textures.
      */
     fun clear() {
-        for (uuid in loading.keys.toList()) {
-            loading.remove(uuid)?.cancel(false)
-        }
+        loading.clear()
         states.clear()
         VrmTextureManager.clear()
     }

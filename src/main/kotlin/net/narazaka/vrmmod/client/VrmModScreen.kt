@@ -342,6 +342,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
     }
 
     private fun reloadModel(config: VrmModConfig) {
+        OwnVRoidHubModel.resume()
         val player = Minecraft.getInstance().player ?: return
         VrmPlayerManager.unload(player.uuid)
         when (config.modelSource) {
@@ -353,11 +354,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
                     VrmPlayerManager.loadLocal(player.uuid, file, animDir, animationConfig, config.useVrmaAnimation)
                 }
             }
-            ModelSource.VROID_HUB -> {
-                if (config.vroidHubModelId != null) {
-                    VrmModClient.loadVRoidHubModelFromScreen(player.uuid)
-                }
-            }
+            ModelSource.VROID_HUB -> OwnVRoidHubModel.load(player.uuid)
         }
     }
 
@@ -618,7 +615,10 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
             }
         }, Util.ioPool()).thenAccept { result ->
             Minecraft.getInstance().execute {
-                result.onSuccess { loadModels() }.onFailure { showError(it) }
+                result.onSuccess {
+                    OwnVRoidHubModel.resume()
+                    loadModels()
+                }.onFailure { showError(it) }
             }
         }
     }
@@ -695,8 +695,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
             vroidHubSelection = selection,
         )
         VrmModConfig.save(configDir, newConfig); VrmModClient.currentConfig = newConfig
-        val versionId = model.latest_character_model_version?.id ?: ""
-        Minecraft.getInstance().player?.let { VrmModClient.loadVRoidHubModelFromScreen(it.uuid, versionId) }
+        OwnVRoidHubModel.load(Minecraft.getInstance().player?.uuid, redownload = true)
     }
 
     // ========================================================================

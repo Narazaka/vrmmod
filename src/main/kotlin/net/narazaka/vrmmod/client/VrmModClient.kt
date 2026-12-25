@@ -10,10 +10,12 @@ import net.narazaka.vrmmod.vroidhub.*
 import com.mojang.blaze3d.platform.InputConstants
 import dev.architectury.event.events.client.ClientPlayerEvent
 import dev.architectury.event.events.client.ClientTickEvent
+import dev.architectury.platform.Platform
 import dev.architectury.registry.client.keymappings.KeyMappingRegistry
 import net.minecraft.Util
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
+import net.minecraft.network.chat.Component
 import java.io.File
 import java.util.concurrent.CompletableFuture
 
@@ -40,6 +42,7 @@ object VrmModClient {
         VrmMod.logger.info("Initializing VRM Mod client")
 
         VrmModClientNetwork.register()
+        VRoidHubModelCache.deleteLegacyModelFiles(Platform.getGameFolder())
 
         // Register keybinding
         KeyMappingRegistry.register(VRM_KEY)
@@ -57,23 +60,9 @@ object VrmModClient {
             val config = VrmModConfig.load(configDir)
             currentConfig = config
 
-            val animDir = if (config.useVrmaAnimation) config.animationDir?.let { File(it) } else null
-
-            // Load animation config: prefer animationDir/vrmmod-animations.json, fall back to config dir
-            val animationConfig = if (animDir != null) {
-                val animDirConfig = File(animDir, "vrmmod-animations.json")
-                if (animDirConfig.exists()) {
-                    VrmMod.logger.info("Loading animation config from animation dir: {}", animDirConfig.absolutePath)
-                    AnimationConfig.load(animDir)
-                } else {
-                    AnimationConfig.load(configDir)
-                }
-            } else {
-                AnimationConfig.load(configDir)
-            }
-
             when (config.modelSource) {
                 ModelSource.LOCAL -> {
+                    val (animDir, animationConfig) = loadAnimationSettings(config)
                     val file = config.resolveModelFile()
                     if (file != null && file.exists()) {
                         VrmMod.logger.info("Loading local VRM model: {}", file.absolutePath)
@@ -82,12 +71,7 @@ object VrmModClient {
                         VrmMod.logger.warn("Configured VRM model file not found: {}", file.absolutePath)
                     }
                 }
-                ModelSource.VROID_HUB -> {
-                    val modelId = config.vroidHubModelId
-                    if (modelId != null) {
-                        loadVRoidHubModel(player.uuid, modelId, configDir, animDir, animationConfig, config.useVrmaAnimation)
-                    }
-                }
+                ModelSource.VROID_HUB -> OwnVRoidHubModel.load(player.uuid)
             }
         }
 
@@ -95,97 +79,38 @@ object VrmModClient {
         ClientPlayerEvent.CLIENT_PLAYER_QUIT.register { _ ->
             VrmMod.logger.info("Unloading all VRM models")
             VrmPlayerManager.clear()
+            OwnVRoidHubModel.onQuit()
             net.narazaka.vrmmod.network.MultiplayModelHandler.reset()
         }
-    }
 
-    /**
-     * Called from VRoidHubScreen after model selection to trigger download and load.
-     */
-    fun loadVRoidHubModelFromScreen(uuid: java.util.UUID, versionId: String = "") {
-        val configDir = Minecraft.getInstance().gameDirectory.resolve("config")
-        val config = VrmModConfig.load(configDir)
-        val modelId = config.vroidHubModelId ?: return
-        val animDir = if (config.useVrmaAnimation) config.animationDir?.let { File(it) } else null
-        val animationConfig = AnimationConfig.load(configDir)
-
-        // Unload existing model first
-        VrmPlayerManager.unload(uuid)
-
-        loadVRoidHubModel(uuid, modelId, configDir, animDir, animationConfig, config.useVrmaAnimation, versionId)
-    }
-
-    private fun loadVRoidHubModel(
-        uuid: java.util.UUID,
-        modelId: String,
-        configDir: File,
-        animDir: File?,
-        animationConfig: AnimationConfig,
-        useVrmaAnimation: Boolean = true,
-        knownVersionId: String = "",
-    ) {
-        val vroidConfig = VRoidHubConfig.load(configDir.toPath())
-        if (!vroidConfig.isAvailable) return
-
-        CompletableFuture.supplyAsync({
-            // Ensure valid token
-            val token = VRoidHubAuth.getValidToken(configDir.toPath(), vroidConfig).getOrElse { e ->
-                VrmMod.logger.error("Failed to get VRoid Hub token", e)
-                return@supplyAsync null
-            }
-
-            // Check cache: use knownVersionId if provided, otherwise try API cache,
-            // otherwise use any cached version (no API calls needed).
-            val gameDir = Minecraft.getInstance().gameDirectory.toPath()
-            val versionId = knownVersionId.ifEmpty {
-                VRoidHubModelCache.loadApiCache(gameDir)?.findVersionId(modelId) ?: ""
-            }
-            val cached = if (versionId.isNotEmpty()) {
-                VRoidHubModelCache.getCachedModel(gameDir, modelId, versionId)
-            } else {
-                VRoidHubModelCache.getCachedModelAnyVersion(gameDir, modelId)
-            }
-            if (cached != null) {
-                VrmMod.logger.info("Loading VRoid Hub model from cache: {}", cached.absolutePath)
-                return@supplyAsync cached
-            }
-
-            // Download
-            VrmMod.logger.info("Downloading VRoid Hub model: {}", modelId)
-            val license = VRoidHubApi.postDownloadLicense(token.accessToken, modelId).getOrElse { e ->
-                VrmMod.logger.error("Failed to get download license", e)
-                return@supplyAsync null
-            }
-
-            val vrmBytes = VRoidHubApi.downloadModel(license.id, token.accessToken).getOrElse { e ->
-                VrmMod.logger.error("Failed to download VRM", e)
-                return@supplyAsync null
-            }
-
-            val file = VRoidHubModelCache.cacheModel(gameDir, modelId, versionId, vrmBytes)
-            VrmMod.logger.info("VRoid Hub model cached: {}", file.absolutePath)
-            file
-        }, Util.ioPool()).thenAccept { file ->
-            if (file != null) {
-                VrmMod.logger.info("VRoid Hub model ready, loading: {}", file.absolutePath)
-                Minecraft.getInstance().execute {
-                    VrmPlayerManager.loadLocal(uuid, file, animDir, animationConfig, useVrmaAnimation) { state ->
-                        announceModel(modelId, state.cachedScale, animationConfig.normalMode)
-                    }
-                }
-            } else {
-                VrmMod.logger.error("VRoid Hub model download returned null")
-            }
-        }.exceptionally { e ->
-            VrmMod.logger.error("VRoid Hub model load failed with exception", e)
-            null
+        // Every second
+        var ticks = 0
+        ClientTickEvent.CLIENT_POST.register {
+            if (++ticks % 20 == 0) OwnVRoidHubModel.tick(System.currentTimeMillis())
         }
+    }
+
+    /** Shows the message of [key] in the chat. */
+    fun showChat(key: String) {
+        Minecraft.getInstance().gui.chat.addMessage(Component.translatable(key))
+    }
+
+    /** Returns the directory of .vrma files, if used, and the animation config. */
+    fun loadAnimationSettings(config: VrmModConfig): Pair<File?, AnimationConfig> {
+        val configDir = Minecraft.getInstance().gameDirectory.resolve("config")
+        val animDir = if (config.useVrmaAnimation) config.animationDir?.let { File(it) } else null
+
+        // Load animation config: prefer animationDir/vrmmod-animations.json, fall back to config dir
+        val animDirConfig = animDir?.let { File(it, "vrmmod-animations.json") }
+        if (animDir == null || animDirConfig?.exists() != true) return animDir to AnimationConfig.load(configDir)
+        VrmMod.logger.info("Loading animation config from animation dir: {}", animDirConfig.absolutePath)
+        return animDir to AnimationConfig.load(animDir)
     }
 
     /**
      * Sends the current player's VRM model info to the server for multiplayer sync.
      */
-    private fun announceModel(modelId: String, scale: Float, normalMode: NormalMode) {
+    fun announceModel(modelId: String, scale: Float, normalMode: NormalMode) {
         val configDir = Minecraft.getInstance().gameDirectory.resolve("config")
         val vroidConfig = VRoidHubConfig.load(configDir.toPath())
         if (!vroidConfig.isAvailable) return

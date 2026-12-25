@@ -80,13 +80,14 @@ object MultiplayModelHandler {
                     val animationConfig = AnimationConfig.load(configDir).copy(normalMode = normalMode)
                     VrmPlayerManager.loadFromBytes(
                         payload.playerUUID, vrmBytes, "multiplay:$modelId", null, animationConfig, true,
-                    ) { state ->
-                        VrmMod.logger.info(
-                            "Applying multiplay scale {} (local was {}) for player {}",
-                            scale, state.cachedScale, payload.playerUUID,
-                        )
-                        state.cachedScale = scale
-                    }
+                        onLoaded = { state ->
+                            VrmMod.logger.info(
+                                "Applying multiplay scale {} (local was {}) for player {}",
+                                scale, state.cachedScale, payload.playerUUID,
+                            )
+                            state.cachedScale = scale
+                        },
+                    )
                 }
             } else {
                 VrmMod.logger.warn("Could not load VRM for player {}", payload.playerUUID)

@@ -56,6 +56,27 @@ class VRoidHubModelCacheTest {
 
     private fun ApiResponseCache.ids() = hearts.map { it.id } to accountModels.map { it.id }
 
+    @Test fun `only saved models are deleted`(@TempDir gameDir: Path) {
+        val dir = gameDir.resolve("cache/vrmmod/vroidhub").toFile().apply { mkdirs() }
+        for (name in listOf("1_2.vrm", "3_4.vrm", "cache.json", "api-cache.json", "note.txt")) dir.resolve(name).writeText("{}")
+        VRoidHubModelCache.deleteLegacyModelFiles(gameDir)
+        assertEquals(setOf("api-cache.json", "note.txt"), dir.list()!!.toSet())
+        VRoidHubModelCache.deleteLegacyModelFiles(gameDir)
+    }
+
+    @Test
+    fun `folders are neither deleted nor created along with saved models`(@TempDir gameDir: Path) {
+        VRoidHubModelCache.deleteLegacyModelFiles(gameDir)
+        assertEquals(emptyList<String>(), gameDir.toFile().list()!!.toList())
+
+        val dir = gameDir.resolve("cache/vrmmod/vroidhub").toFile()
+        for (name in listOf("folder.vrm", "cache.json", "folder")) assertTrue(dir.resolve(name).mkdirs())
+        dir.resolve("folder/1_2.vrm").writeText("{}")
+        VRoidHubModelCache.deleteLegacyModelFiles(gameDir)
+        assertEquals(setOf("folder.vrm", "cache.json", "folder"), dir.list()!!.toSet())
+        assertTrue(dir.resolve("folder/1_2.vrm").exists())
+    }
+
     @Test
     fun `deleted lists are gone`() {
         assertTrue(VRoidHubModelCache.deleteApiCache(gameDir))

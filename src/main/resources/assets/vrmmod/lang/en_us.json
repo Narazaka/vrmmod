@@ -89,6 +89,8 @@
   "vrmmod.vroidhub.age_r18": "R18",
   "vrmmod.vroidhub.age_r15": "R15",
   "vrmmod.vroidhub.scroll_to_agree": "↓ Scroll to view all conditions before use",
+  "vrmmod.vroidhub.own_model_need_login": "[VRM Mod] Log in from the settings screen to show your VRoid Hub model",
+  "vrmmod.vroidhub.own_model_failed": "[VRM Mod] Could not load your VRoid Hub model. Please select a model again in the settings screen",
 
   "vrmmod.sharing.confirm.title": "Share this model with other players?",
   "vrmmod.sharing.confirm.message": "This model does not allow use by others on VRoid Hub. If you share it, the model data is sent to the computers of players on the same server. This cannot be undone.",
