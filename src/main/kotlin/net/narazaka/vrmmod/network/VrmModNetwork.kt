@@ -5,6 +5,9 @@ import dev.architectury.networking.NetworkManager
 //? if HAS_CUSTOM_PAYLOAD {
 import dev.architectury.platform.Platform
 import dev.architectury.utils.Env
+//?} else {
+/*import io.netty.buffer.Unpooled
+import net.minecraft.network.FriendlyByteBuf*/
 //?}
 import net.minecraft.server.level.ServerPlayer
 
@@ -46,6 +49,20 @@ object VrmModNetwork {
                 }
             }
         }*/
+        //?}
+    }
+
+    fun sendToPlayer(player: ServerPlayer, payload: PlayerModelPayload) {
+        //? if HAS_CUSTOM_PAYLOAD {
+        // NeoForge throws when the client did not register the type
+        if (NetworkManager.canPlayerReceive(player, PlayerModelPayload.TYPE)) {
+            NetworkManager.sendToPlayer(player, payload)
+        }
+        //?} else {
+        /*// canPlayerReceive is unusable here: on Forge, Architectury clients report their C2S IDs instead of S2C
+        val buf = FriendlyByteBuf(Unpooled.buffer())
+        PlayerModelPayload.encode(buf, payload)
+        NetworkManager.sendToPlayer(player, PlayerModelPayload.PACKET_ID, buf)*/
         //?}
     }
 }

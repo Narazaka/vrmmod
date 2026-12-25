@@ -2,6 +2,8 @@ package net.narazaka.vrmmod.client
 
 import net.narazaka.vrmmod.VrmMod
 import net.narazaka.vrmmod.animation.AnimationConfig
+import net.narazaka.vrmmod.animation.NormalMode
+import net.narazaka.vrmmod.network.SharedModel
 import net.narazaka.vrmmod.network.VrmModClientNetwork
 import net.narazaka.vrmmod.render.VrmPlayerManager
 import net.narazaka.vrmmod.vroidhub.*
@@ -12,7 +14,6 @@ import dev.architectury.registry.client.keymappings.KeyMappingRegistry
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
 import java.io.File
-import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
 /**
@@ -180,7 +181,7 @@ object VrmModClient {
                 VrmMod.logger.info("VRoid Hub model ready, loading: {}", file.absolutePath)
                 Minecraft.getInstance().execute {
                     VrmPlayerManager.loadLocal(uuid, file, animDir, animationConfig, useVrmaAnimation) { state ->
-                        announceModel(uuid, modelId, state.cachedScale, animationConfig.normalMode)
+                        announceModel(modelId, state.cachedScale, animationConfig.normalMode)
                     }
                 }
             } else {
@@ -195,27 +196,7 @@ object VrmModClient {
     /**
      * Sends the current player's VRM model info to the server for multiplayer sync.
      */
-    private fun announceModel(uuid: UUID, modelId: String?, scale: Float, normalMode: net.narazaka.vrmmod.animation.NormalMode = net.narazaka.vrmmod.animation.NormalMode.AUTO) {
-        if (modelId == null) {
-            try {
-                //? if HAS_CUSTOM_PAYLOAD {
-                dev.architectury.networking.NetworkManager.sendToServer(
-                    net.narazaka.vrmmod.network.ModelAnnouncePayload(null, null, 1.0f)
-                )
-                //?} else {
-                /*val clearPayload = net.narazaka.vrmmod.network.ModelAnnouncePayload(null, null, 1.0f)
-                val clearBuf = net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer())
-                net.narazaka.vrmmod.network.ModelAnnouncePayload.encode(clearBuf, clearPayload)
-                dev.architectury.networking.NetworkManager.sendToServer(
-                    net.narazaka.vrmmod.network.ModelAnnouncePayload.PACKET_ID, clearBuf
-                )*/
-                //?}
-            } catch (e: Exception) {
-                VrmMod.logger.debug("Could not send model clear (server may not have mod): {}", e.message)
-            }
-            return
-        }
-
+    private fun announceModel(modelId: String, scale: Float, normalMode: NormalMode) {
         val configDir = Minecraft.getInstance().gameDirectory.resolve("config")
         val vroidConfig = VRoidHubConfig.load(configDir.toPath())
         if (!vroidConfig.isAvailable) return
@@ -228,33 +209,11 @@ object VrmModClient {
                 null
             }
         }.thenAccept { license ->
-            try {
-                //? if HAS_CUSTOM_PAYLOAD {
-                dev.architectury.networking.NetworkManager.sendToServer(
-                    net.narazaka.vrmmod.network.ModelAnnouncePayload(
-                        vroidHubModelId = modelId,
-                        multiplayLicenseId = license?.id,
-                        scale = scale,
-                        normalMode = normalMode,
-                    )
-                )
-                //?} else {
-                /*val announcePayload = net.narazaka.vrmmod.network.ModelAnnouncePayload(
-                    vroidHubModelId = modelId,
-                    multiplayLicenseId = license?.id,
-                    scale = scale,
-                    normalMode = normalMode,
-                )
-                val announceBuf = net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer())
-                net.narazaka.vrmmod.network.ModelAnnouncePayload.encode(announceBuf, announcePayload)
-                dev.architectury.networking.NetworkManager.sendToServer(
-                    net.narazaka.vrmmod.network.ModelAnnouncePayload.PACKET_ID, announceBuf
-                )*/
-                //?}
-                VrmMod.logger.info("Announced VRM model to server: {} (license: {})", modelId, license?.id != null)
-            } catch (e: Exception) {
-                VrmMod.logger.debug("Could not send model announce (server may not have mod): {}", e.message)
-            }
+            if (!VrmModClientNetwork.canServerReceive()) return@thenAccept
+            VrmModClientNetwork.send(license?.let {
+                SharedModel(modelId, it.character_model_version_id, it.id, scale, normalMode, isR18 = true)
+            })
+            VrmMod.logger.info("Announced VRM model to server: {} (license: {})", modelId, license != null)
         }
     }
 }

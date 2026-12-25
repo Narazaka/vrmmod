@@ -22,7 +22,8 @@ object MultiplayModelHandler {
         // Don't handle our own model
         if (payload.playerUUID == localPlayerUuid) return
 
-        if (payload.vroidHubModelId == null) {
+        val model = payload.model
+        if (model == null) {
             // Player cleared model or disconnected
             VrmPlayerManager.unload(payload.playerUUID)
             downloadingPlayers.remove(payload.playerUUID)
@@ -52,10 +53,9 @@ object MultiplayModelHandler {
         if (downloadingPlayers.contains(payload.playerUUID)) return
         downloadingPlayers.add(payload.playerUUID)
 
-        val licenseId = payload.multiplayLicenseId
-        val modelId = payload.vroidHubModelId
-        val scale = payload.scale
-        val normalMode = payload.normalMode
+        val modelId = model.modelId
+        val scale = model.scale
+        val normalMode = model.normalMode
 
         CompletableFuture.supplyAsync {
             // Refresh token if expired
@@ -78,18 +78,7 @@ object MultiplayModelHandler {
                 return@supplyAsync cached
             }
 
-            // Try multiplay license first, then fall back to own license (public models only)
-            val downloadLicenseId = if (licenseId != null) {
-                licenseId
-            } else {
-                VrmMod.logger.info("No multiplay license for model {}, trying own license (public models only)", modelId)
-                VRoidHubApi.postDownloadLicense(accessToken, modelId).getOrElse { e ->
-                    VrmMod.logger.warn("Own license also failed for model {}: {}", modelId, e.message)
-                    return@supplyAsync null
-                }.id
-            }
-
-            val downloadUrl = VRoidHubApi.getDownloadUrl(accessToken, downloadLicenseId).getOrElse { e ->
+            val downloadUrl = VRoidHubApi.getDownloadUrl(accessToken, model.licenseId).getOrElse { e ->
                 VrmMod.logger.warn("Download URL failed for model {}: {}", modelId, e.message)
                 return@supplyAsync null
             }

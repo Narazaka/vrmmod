@@ -80,6 +80,8 @@ data class ImageInfo(
 data class DownloadLicense(
     val id: String = "",
     val character_model_id: String = "",
+    val character_model_version_id: String = "",
+    val expires_at: String = "",
 )
 
 data class TokenResponse(

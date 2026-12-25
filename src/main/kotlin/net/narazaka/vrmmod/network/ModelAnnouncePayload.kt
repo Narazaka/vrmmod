@@ -1,7 +1,6 @@
 package net.narazaka.vrmmod.network
 
 import net.narazaka.vrmmod.VrmMod
-import net.narazaka.vrmmod.animation.NormalMode
 //? if HAS_CUSTOM_PAYLOAD {
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.codec.StreamCodec
@@ -12,72 +11,38 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 import net.minecraft.resources.ResourceLocation
 
 //? if HAS_CUSTOM_PAYLOAD {
-data class ModelAnnouncePayload(
-    val vroidHubModelId: String?,
-    val multiplayLicenseId: String?,
-    val scale: Float,
-    val normalMode: NormalMode = NormalMode.AUTO,
-) : CustomPacketPayload {
+data class ModelAnnouncePayload(val model: SharedModel?) : CustomPacketPayload {
     override fun type(): CustomPacketPayload.Type<ModelAnnouncePayload> = TYPE
 
     companion object {
         val TYPE = CustomPacketPayload.Type<ModelAnnouncePayload>(
             //? if HAS_RESOURCE_LOCATION_FACTORY {
-            ResourceLocation.fromNamespaceAndPath(VrmMod.MOD_ID, "model_announce")
+            ResourceLocation.fromNamespaceAndPath(VrmMod.MOD_ID, "model_announce_v2")
             //?} else {
-            /*ResourceLocation(VrmMod.MOD_ID, "model_announce")*/
+            /*ResourceLocation(VrmMod.MOD_ID, "model_announce_v2")*/
             //?}
         )
         val CODEC: StreamCodec<RegistryFriendlyByteBuf, ModelAnnouncePayload> =
             object : StreamCodec<RegistryFriendlyByteBuf, ModelAnnouncePayload> {
-                override fun decode(buf: RegistryFriendlyByteBuf): ModelAnnouncePayload {
-                    val hasModelId = buf.readBoolean()
-                    val vroidHubModelId = if (hasModelId) buf.readUtf() else null
-                    val hasLicenseId = buf.readBoolean()
-                    val multiplayLicenseId = if (hasLicenseId) buf.readUtf() else null
-                    val scale = buf.readFloat()
-                    val normalMode = NormalMode.entries[buf.readByte().toInt().coerceIn(0, NormalMode.entries.size - 1)]
-                    return ModelAnnouncePayload(vroidHubModelId, multiplayLicenseId, scale, normalMode)
-                }
+                override fun decode(buf: RegistryFriendlyByteBuf): ModelAnnouncePayload =
+                    ModelAnnouncePayload(SharedModel.read(buf))
 
                 override fun encode(buf: RegistryFriendlyByteBuf, payload: ModelAnnouncePayload) {
-                    buf.writeBoolean(payload.vroidHubModelId != null)
-                    payload.vroidHubModelId?.let { buf.writeUtf(it) }
-                    buf.writeBoolean(payload.multiplayLicenseId != null)
-                    payload.multiplayLicenseId?.let { buf.writeUtf(it) }
-                    buf.writeFloat(payload.scale)
-                    buf.writeByte(payload.normalMode.ordinal)
+                    SharedModel.write(buf, payload.model)
                 }
             }
     }
 }
 //?} else {
-/*data class ModelAnnouncePayload(
-    val vroidHubModelId: String?,
-    val multiplayLicenseId: String?,
-    val scale: Float,
-    val normalMode: NormalMode = NormalMode.AUTO,
-) {
+/*data class ModelAnnouncePayload(val model: SharedModel?) {
     companion object {
-        val PACKET_ID = ResourceLocation(VrmMod.MOD_ID, "model_announce")
+        val PACKET_ID = ResourceLocation(VrmMod.MOD_ID, "model_announce_v2")
 
-        fun decode(buf: FriendlyByteBuf): ModelAnnouncePayload {
-            val hasModelId = buf.readBoolean()
-            val vroidHubModelId = if (hasModelId) buf.readUtf() else null
-            val hasLicenseId = buf.readBoolean()
-            val multiplayLicenseId = if (hasLicenseId) buf.readUtf() else null
-            val scale = buf.readFloat()
-            val normalMode = NormalMode.entries[buf.readByte().toInt().coerceIn(0, NormalMode.entries.size - 1)]
-            return ModelAnnouncePayload(vroidHubModelId, multiplayLicenseId, scale, normalMode)
-        }
+        fun decode(buf: FriendlyByteBuf): ModelAnnouncePayload =
+            ModelAnnouncePayload(SharedModel.read(buf))
 
         fun encode(buf: FriendlyByteBuf, payload: ModelAnnouncePayload) {
-            buf.writeBoolean(payload.vroidHubModelId != null)
-            payload.vroidHubModelId?.let { buf.writeUtf(it) }
-            buf.writeBoolean(payload.multiplayLicenseId != null)
-            payload.multiplayLicenseId?.let { buf.writeUtf(it) }
-            buf.writeFloat(payload.scale)
-            buf.writeByte(payload.normalMode.ordinal)
+            SharedModel.write(buf, payload.model)
         }
     }
 }*/
