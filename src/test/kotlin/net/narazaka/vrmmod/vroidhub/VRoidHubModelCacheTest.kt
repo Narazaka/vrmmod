@@ -149,13 +149,13 @@ class VRoidHubModelCacheTest {
         VRoidHubModelCache.saveApiCache(gameDir, previous.copy(accountModels = listOf(allowed)))
         val changed = allowed.copy(is_other_users_available = false, age_limit = AgeLimit(is_adult = true))
         hub.handle("/api/account/character_models") { it.respond(200, """{"data": [${Gson().toJson(changed)}]}""".toByteArray()) }
-        assertEquals(SelectionJudgment(VRoidHubSelection("1", isR18 = true, shareable = null), needsAnswer = true), judgeSelection("1", fetch().getOrThrow()))
+        assertEquals(SelectionJudgment(VRoidHubSelection("1", isR18 = true, shareable = null), needsAnswer = true), judgeSelection("1", fetch().getOrThrow(), "1"))
 
         VRoidHubModelCache.saveApiCache(gameDir, previous.copy(fetchedAt = Instant.now().toString(), accountModels = listOf(allowed)))
         onAccountModels { 503 }
         val takenOver = fetch().getOrThrow()
         assertEquals(listOf(allowed), takenOver.accountModels)
-        assertEquals(SelectionJudgment(VRoidHubSelection("1", isR18 = true, shareable = null), needsAnswer = false), judgeSelection("1", takenOver))
+        assertEquals(SelectionJudgment(VRoidHubSelection("1", isR18 = true, shareable = null), needsAnswer = false), judgeSelection("1", takenOver, "1"))
     }
 
     @Test
@@ -165,7 +165,61 @@ class VRoidHubModelCacheTest {
         val fetched = fetch().getOrThrow()
         assertEquals("previous", fetched.userName)
         assertEquals(listOf("new-heart") to listOf("new-own"), fetched.ids())
+        assertEquals("", fetched.accountId)
         assertEquals(fetched, VRoidHubModelCache.loadApiCache(gameDir))
+    }
+
+    @Test
+    fun `account is saved with the token and the lists`() {
+        assertEquals("1", fetch().getOrThrow().accountId)
+        assertEquals("1", VRoidHubAuth.loadToken(configDir)!!.accountId)
+        hub.handle("/api/account") { it.respond(503) }
+        assertEquals("1", fetch().getOrThrow().accountId, "Known from the last time")
+        assertEquals("1", VRoidHubAuth.loadToken(configDir)!!.accountId)
+        assertEquals("1", VRoidHubModelCache.loadApiCache(gameDir)!!.accountId)
+    }
+
+    @Test
+    fun `account is known even if a list failed`() {
+        onHearts { 503 }
+        assertEquals("1", fetch().getOrThrow().accountId)
+        assertEquals("1", VRoidHubAuth.loadToken(configDir)!!.accountId)
+        assertNull(VRoidHubModelCache.loadApiCache(gameDir))
+    }
+
+    @Test
+    fun `account without an ID is unknown`() {
+        for (body in listOf("""{"data": {}}""", """{"data": {"user_detail": {"user": {"id": null, "name": "new"}}}}""", """{"data": {"user_detail": {"user": {"name": "new"}}}}""")) {
+            hub.handle("/api/account") { it.respond(200, body.toByteArray()) }
+            assertEquals("", fetch().getOrThrow().accountId, body)
+            assertEquals("", VRoidHubAuth.loadToken(configDir)!!.accountId, body)
+        }
+    }
+
+    private fun loadOrFetch(ttlMinutes: Int = 60): Result<ApiResponseCache> =
+        VRoidHubAuth.withToken(configDir, config) { VRoidHubModelCache.loadOrFetchApiCache(gameDir, configDir, it, ttlMinutes) }
+
+    @Test
+    fun `cached lists are used only while they are recent and of the same account`() {
+        fetch().getOrThrow()
+        val cached = VRoidHubModelCache.loadApiCache(gameDir)!!.copy(hearts = previous.hearts)
+        fun isCacheUsed(cache: ApiResponseCache): Boolean {
+            VRoidHubModelCache.saveApiCache(gameDir, cache)
+            listRequests.clear()
+            val lists = loadOrFetch().getOrThrow()
+            assertEquals(listRequests.isEmpty(), lists == cache)
+            return lists == cache
+        }
+        assertTrue(isCacheUsed(cached))
+        assertFalse(isCacheUsed(cached.copy(fetchedAt = previous.fetchedAt)), "Expired")
+        assertFalse(isCacheUsed(cached.copy(accountId = "2")), "Another account")
+        assertFalse(isCacheUsed(cached.copy(accountId = "")), "Saved by an older version")
+
+        login("a")
+        assertFalse(isCacheUsed(cached.copy(accountId = "")), "Account is not known yet")
+        assertEquals("1", VRoidHubAuth.loadToken(configDir)!!.accountId)
+        VRoidHubModelCache.deleteApiCache(gameDir)
+        assertEquals("1", loadOrFetch().getOrThrow().accountId)
     }
 
     @Test
@@ -209,6 +263,7 @@ class VRoidHubModelCacheTest {
             onAccountModels { whileFetching(); 200 }
             fetch().getOrThrow()
             assertNull(VRoidHubModelCache.loadApiCache(gameDir))
+            assertEquals("", VRoidHubAuth.loadToken(configDir)?.accountId ?: "")
         }
     }
 }

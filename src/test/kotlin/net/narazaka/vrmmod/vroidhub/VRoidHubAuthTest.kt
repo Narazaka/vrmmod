@@ -108,9 +108,9 @@ class VRoidHubAuthTest {
     }
 
     @Test
-    fun `token saved by an older version has no scope`() {
+    fun `token saved by an older version has neither scope nor account`() {
         tokenFile.writeText("""{"accessToken": "a", "refreshToken": "r", "expiresAt": 1}""")
-        assertEquals("", VRoidHubAuth.loadToken(configDir)!!.scope)
+        assertEquals(SavedToken("a", "r", 1, scope = "", accountId = ""), VRoidHubAuth.loadToken(configDir))
     }
 
     @Test
@@ -159,6 +159,42 @@ class VRoidHubAuthTest {
     }
 
     @Test
+    fun `refresh keeps the account and login forgets it`() {
+        save(expired.copy(accountId = "a"))
+        onToken { it.respondToken() }
+        assertEquals("a", getValidToken().getOrThrow().accountId)
+        assertEquals("a", VRoidHubAuth.loadToken(configDir)!!.accountId)
+        VRoidHubAuth.saveToken(configDir, TokenResponse("other"))
+        assertEquals("", VRoidHubAuth.loadToken(configDir)!!.accountId)
+    }
+
+    @Test
+    fun `account is saved only with the token it belongs to`() {
+        save(valid)
+        assertTrue(VRoidHubAuth.saveAccountId(configDir, valid, "a"))
+        assertEquals(valid.copy(accountId = "a"), VRoidHubAuth.loadToken(configDir))
+        assertTrue(VRoidHubAuth.saveAccountId(configDir, valid, ""), "Unknown")
+        assertEquals(valid.copy(accountId = "a"), VRoidHubAuth.loadToken(configDir))
+
+        VRoidHubAuth.saveToken(configDir, TokenResponse("other"))
+        assertFalse(VRoidHubAuth.saveAccountId(configDir, valid, "a"))
+        assertEquals("", VRoidHubAuth.loadToken(configDir)!!.accountId)
+        VRoidHubAuth.deleteToken(configDir)
+        assertFalse(VRoidHubAuth.saveAccountId(configDir, valid, "a"))
+        assertFalse(tokenFile.exists())
+    }
+
+    @Test
+    fun `account found during refresh is kept`() {
+        save(expired)
+        onToken { VRoidHubAuth.saveAccountId(configDir, expired, "a"); it.respondToken() }
+        val refreshed = withinSeconds(5) { getValidToken().getOrThrow() }
+        assertEquals(SavedToken("new", "r2", refreshed.expiresAt, "multiplay default", "a"), refreshed)
+        assertEquals(refreshed, VRoidHubAuth.loadToken(configDir))
+        assertEquals(1, tokenRequests.size)
+    }
+
+    @Test
     fun `null in a token response is the same as a missing value`() {
         save(expired)
         onToken { it.respond(200, """{"access_token": "new", "token_type": null, "expires_in": 3600, "refresh_token": null, "scope": null}""".toByteArray()) }
@@ -171,7 +207,7 @@ class VRoidHubAuthTest {
 
     @Test
     fun `null in the saved token is the same as a missing value`() {
-        tokenFile.writeText("""{"accessToken": "a", "refreshToken": null, "expiresAt": null, "scope": null}""")
+        tokenFile.writeText("""{"accessToken": "a", "refreshToken": null, "expiresAt": null, "scope": null, "accountId": null}""")
         assertEquals(SavedToken("a", "", 0, ""), VRoidHubAuth.loadToken(configDir))
         for (content in listOf("", "null", "{", "[]")) {
             tokenFile.writeText(content)

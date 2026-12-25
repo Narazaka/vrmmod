@@ -55,11 +55,31 @@ data class VrmModConfig(
     val maxOtherPlayerModels: Int = 10,
     /** Max size of another player's model in MB (1-500). */
     val maxOtherPlayerModelMegabytes: Int = 50,
-    /** Recorded when the user selects a model. Not to be trusted if its model ID differs from [vroidHubModelId]. */
-    val vroidHubSelection: VRoidHubSelection? = null,
+    /**
+     * Recorded by account ID when the user selects a model.
+     * Not to be trusted if it is of another account, or if its model ID differs from [vroidHubModelId].
+     */
+    val vroidHubSelections: Map<String, VRoidHubSelection> = emptyMap(),
 ) {
     /** The VRoid Hub model to use. Null while a local model is used. */
     val activeVRoidHubModelId: String? get() = vroidHubModelId.takeIf { modelSource == ModelSource.VROID_HUB }
+
+    /**
+     * Uses the model of [selection], which was judged for the account [judgedFor].
+     *
+     * It is recorded for [accountId], the one that is logged in now, or empty if unknown.
+     * If this is not the same account, the model must be selected again to share it, whatever was answered before.
+     */
+    fun withSelection(selection: VRoidHubSelection, judgedFor: String, accountId: String): VrmModConfig {
+        val isSameAccount = accountId.isNotEmpty() && accountId == judgedFor
+        val recorded = if (isSameAccount) selection else VRoidHubSelection(selection.modelId)
+        val kept = if (isSameAccount) vroidHubSelections else vroidHubSelections.filterValues { it.modelId != selection.modelId }
+        return copy(
+            vroidHubModelId = selection.modelId,
+            modelSource = ModelSource.VROID_HUB,
+            vroidHubSelections = if (accountId.isEmpty()) kept else kept + (accountId to recorded),
+        )
+    }
 
     /** Resolves localModelPath to a File, supporting both absolute and relative paths.
      *  Relative paths are resolved from the Minecraft game directory. */
@@ -101,10 +121,13 @@ data class VrmModConfig(
                 val text = configFile.readText()
                 gson.fromJsonWithoutNulls(text, VrmModConfig::class.java) ?: VrmModConfig()
             } catch (e: Exception) {
-                VrmMod.logger.error("Failed to load config from {}", configFile.absolutePath, e)
+                VrmMod.logger.error("Failed to load config from {}: {}", configFile.absolutePath, describe(e))
                 VrmModConfig()
             }
         }
+
+        /** Gson tells the path of a problem, which may contain an account ID that must not be logged. */
+        internal fun describe(e: Exception): String = e.toString().replace(Regex("""(vroidHubSelections)\.\S*"""), "$1")
 
         /**
          * Saves the given configuration to `vrmmod.json` in the given config directory.

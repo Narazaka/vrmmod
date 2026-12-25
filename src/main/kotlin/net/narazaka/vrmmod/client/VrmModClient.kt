@@ -26,6 +26,10 @@ object VrmModClient {
     /** Current config, accessible for first-person mode checks. */
     var currentConfig: VrmModConfig = VrmModConfig()
 
+    /** False if the last configuration could not be saved, so that it is lost when the game is closed. */
+    var isConfigSaved = true
+        private set
+
     /** Key binding to open VRM config screen (unbound by default). */
     private val VRM_KEY = KeyMapping(
         "key.${VrmMod.MOD_ID}.config",
@@ -99,11 +103,16 @@ object VrmModClient {
         }
     }
 
-    /** Shows the message of [key] in the chat. */
-    fun showChat(key: String) = showChat(Component.translatable(key))
+    /** Uses [config] from now on and saves it. */
+    fun applyConfig(config: VrmModConfig) {
+        currentConfig = config
+        isConfigSaved = VrmModConfig.save(Platform.getGameFolder().resolve("config").toFile(), config)
+        if (!isConfigSaved && Minecraft.getInstance().player != null) showChat("vrmmod.config.save_failed")
+    }
 
-    fun showChat(message: Component) {
-        Minecraft.getInstance().gui.chat.addMessage(message)
+    /** Shows the message of [key] in the chat. */
+    fun showChat(key: String) {
+        Minecraft.getInstance().gui.chat.addMessage(Component.literal("[VRM Mod] ").append(Component.translatable(key)))
     }
 
     /** Returns the directory of .vrma files, if used, and the animation config. */

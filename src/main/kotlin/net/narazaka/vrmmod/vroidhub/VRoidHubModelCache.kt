@@ -14,12 +14,17 @@ import java.time.Instant
  */
 data class ApiResponseCache(
     val fetchedAt: String = "",
+    /** The account whose lists these are. Empty if unknown. */
+    val accountId: String = "",
     val userName: String = "",
     val hearts: List<CharacterModel> = emptyList(),
     val accountModels: List<CharacterModel> = emptyList(),
 ) {
     /** Whether both lists were fetched just now, so that the permissions and age limits are the current ones. */
     val isRecent: Boolean get() = !isExpired(1)
+
+    /** False if either account is unknown. */
+    fun isOf(accountId: String): Boolean = accountId.isNotEmpty() && accountId == this.accountId
 
     fun isExpired(ttlMinutes: Int): Boolean {
         if (fetchedAt.isEmpty()) return true
@@ -67,14 +72,20 @@ object VRoidHubModelCache {
      */
     fun deleteApiCache(gameDir: Path): Boolean = apiCacheFile(gameDir).let { it.delete() || !it.exists() }
 
+    /** Returns the cached lists if they are of the account of [token] and not older than [ttlMinutes], or else fetches them. */
+    fun loadOrFetchApiCache(gameDir: Path, configDir: Path, token: SavedToken, ttlMinutes: Int): Result<ApiResponseCache> {
+        val cached = loadApiCache(gameDir)?.takeIf { it.isOf(token.accountId) && !it.isExpired(ttlMinutes) }
+        return if (cached != null) Result.success(cached) else fetchApiCache(gameDir, configDir, token)
+    }
+
     /**
-     * Fetches the model lists with [token] and saves them.
+     * Fetches the model lists with [token] and saves them, and the account with the token.
      *
      * A list that could not be fetched is taken over from the cache, which is then left as it is,
      * and [ApiResponseCache.fetchedAt] of the result is empty. Fails only if VRoid Hub rejects the token.
      */
     fun fetchApiCache(gameDir: Path, configDir: Path, token: SavedToken): Result<ApiResponseCache> {
-        val account = VRoidHubApi.getAccount(token.accessToken)
+        val account = VRoidHubApi.getAccount(token.accessToken).getOrNull()?.user_detail?.user
         val hearts = VRoidHubApi.getHearts(token.accessToken)
         val accountModels = VRoidHubApi.getAccountCharacterModels(token.accessToken)
 
@@ -85,12 +96,13 @@ object VRoidHubModelCache {
         val previous = loadApiCache(gameDir)
         val fetched = ApiResponseCache(
             fetchedAt = if (failures.isEmpty()) Instant.now().toString() else "",
-            userName = account.getOrNull()?.user_detail?.user?.name ?: previous?.userName ?: "",
+            accountId = account?.id?.ifEmpty { null } ?: token.accountId,
+            userName = account?.name ?: previous?.userName ?: "",
             hearts = hearts.getOrElse { previous?.hearts ?: emptyList() },
             accountModels = accountModels.getOrElse { previous?.accountModels ?: emptyList() },
         )
-        // The user may have logged out or logged in to another account in the meantime.
-        if (failures.isEmpty() && VRoidHubAuth.loadToken(configDir) == token) saveApiCache(gameDir, fetched)
+        val isStillLoggedIn = VRoidHubAuth.saveAccountId(configDir, token, fetched.accountId)
+        if (isStillLoggedIn && failures.isEmpty()) saveApiCache(gameDir, fetched)
         return Result.success(fetched)
     }
 

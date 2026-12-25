@@ -31,7 +31,7 @@ object OwnVRoidHubModel {
         state.load(player, redownload)
         val nowMs = System.currentTimeMillis()
         // Only automatic requests are paused, not those by selecting a model.
-        advance(nowMs, requestsPaused = !redownload && VRoidHubApi.areAutoRequestsPaused(nowMs))
+        advance(nowMs, requestsPaused = !redownload && areAutoRequestsPaused(nowMs))
     }
 
     /** Must be called every second. */
@@ -42,18 +42,22 @@ object OwnVRoidHubModel {
             val result = fetch.join().onFailure { VrmMod.logger.warn("Failed to fetch VRoid Hub model {}", modelId, it) }
             state.onFetched(modelId, result, nowMs)
         }
-        advance(nowMs, VRoidHubApi.areAutoRequestsPaused(nowMs))
+        advance(nowMs, areAutoRequestsPaused(nowMs))
     }
 
     /** Allows loading again after a failure that only the user can resolve. */
     fun resume() {
         state.resume()
         val nowMs = System.currentTimeMillis()
-        advance(nowMs, VRoidHubApi.areAutoRequestsPaused(nowMs))
+        advance(nowMs, areAutoRequestsPaused(nowMs))
     }
 
     /** Must be called when the models of all players are unloaded. */
     fun onQuit() = state.onQuit()
+
+    /** The account that has just logged in may not be able to load the model of the previous one. */
+    private fun areAutoRequestsPaused(nowMs: Long): Boolean =
+        VRoidHubApi.areAutoRequestsPaused(nowMs) || ModelSharing.isIdentifyingAccount
 
     private fun advance(nowMs: Long, requestsPaused: Boolean) {
         when (val action = state.next(nowMs, requestsPaused)) {

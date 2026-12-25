@@ -139,7 +139,7 @@
 - MC のしゃがみ等のカメラ Y 変動はそのまま保持
 
 ### コンフィグ
-- `vrmmod.json`: localModelPath, animationDir, useVrmaAnimation, firstPersonMode, modelSource, vroidHubModelId, vroidHubCacheTtlMinutes, shareOwnModel, showOtherPlayerModels, showR18Models, maxOtherPlayerModels, maxOtherPlayerModelMegabytes, vroidHubSelection（選んだモデルの記録。画面には出さない）
+- `vrmmod.json`: localModelPath, animationDir, useVrmaAnimation, firstPersonMode, modelSource, vroidHubModelId, vroidHubCacheTtlMinutes, shareOwnModel, showOtherPlayerModels, showR18Models, maxOtherPlayerModels, maxOtherPlayerModelMegabytes, vroidHubSelections（選んだモデルの、アカウント ID ごとの記録。画面には出さない）
 - `vrmmod-animations.json`: states(階層型), transitions(階層フォールバック+ワイルドカード), weaponTags, headTracking, walkThreshold, runThreshold, avatarScale, matchMcEyeHeight, damageExpression, damageExpressionDuration, heldItemScale, heldItemOffset, heldItemFirstPerson, heldItemThirdPerson
 - 独自 GUI（`VrmModScreen` + `VrmSettingsList`）: スクロール可能なカテゴリ分け設定画面
 - カテゴリ: 一般（モデルソース、パス、アニメーション、一人称モード）、表示（アバタースケール/MC目線合わせ/アイテムスケール/位置/表示トグル）、マルチプレイ（共有/他の人の表示/R18/人数と容量の上限）、VRoid Hub（一覧のキャッシュ有効期間）
@@ -293,20 +293,29 @@
 - 初回の通知のときだけ共有中の既存プレイヤー全員分を本人に送り、以降は変更者の情報のみブロードキャスト
 - プレイヤー切断時に項目を削除し、共有中だったら null をブロードキャスト（`PlayerEvent.PLAYER_QUIT`）。サーバー停止時に全消去（`LifecycleEvent.SERVER_STOPPED`）
 
-### 共有する側 (`ModelSharing`, `ModelShareState`)
+### 共有する側 (`ModelSharing`, `ModelShareState`, `ShareAccount`)
 - 対応サーバー（`canServerReceive`）に入ったら、まず `null` を通知。共有しない人にも既存プレイヤーの一覧が届く
 - 1秒ごとに共有の条件を評価し、満たせばマルチプレイ用ライセンスを発行して通知、満たさなくなれば `null` を通知。同じモデルを読み込み直している間は前の通知を保つ
 - 条件: VRoid Hub のモデルを読み込み済み、`shareOwnModel` がオン、アプリとトークンの両方に `multiplay` スコープがある、共有してよいモデル、停止中でない
-- ライセンスはメモリに1件だけ保持。再接続やスケール変更では使い回し、モデルを選び直すと捨てる。期限の1時間前に再発行し、相手の表示は途切れない
+- ライセンスはメモリに1件だけ保持。再接続やスケール変更、同じアカウントでの再ログインでは使い回し、モデルを選び直すか別のアカウントになると捨てる。期限の1時間前に再発行し、相手の表示は途切れない
+- 発行の直前に、使うトークンのアカウントが、共有してよいと判断したときのアカウントと同じことを確かめる
 - 端末の時計がずれていても連続発行にならないよう、再発行は発行の1〜23時間後に収める（`licenseRenewAt`）
 - 共有していない理由（`ShareBlocker`）は VRoid Hub タブに表示。再ログインか選び直しで解決するものは起動ごとに1回、発行の停止はそのつどチャットにも通知
 
 ### 利用許可の確認 (`VRoidHubSelection`)
 - モデルを選ぶたびに一覧を取り直し、`is_other_users_available` と、`avatarPermission`（VRM 1.0）または `characterization_allowed_user`（それ以外）の両方が許可のときだけ「許可あり」とする
 - 許可あり → 確認なしで共有。許可のない自分のモデル → `ConfirmScreen` で確認（Esc は「自分だけに表示」と同じ）。許可のない他人のモデル → 共有しない
-- 許可のない自分のモデルでも、`shareOwnModel` がオフか、アプリに `multiplay` スコープがなければ確認画面を出さない。このときと一覧を取り直せなかったときは未回答として記録し、共有しない
-- モデル ID・R18・共有してよいかを `vrmmod.json` の `vroidHubSelection` に記録。記録がないかモデル ID が違えば `api-cache.json` から判定し、そこにもなければ共有しない
+- 許可のない自分のモデルでも、`shareOwnModel` がオフか、アプリに `multiplay` スコープがないか、アカウントが分からなければ確認画面を出さない。このときと一覧を取り直せなかったときは未回答として扱い、共有しない
+- モデル ID・R18・共有してよいかを、`vrmmod.json` の `vroidHubSelections` に、アカウントごとに1組ずつ記録。今のアカウントの記録がないかモデル ID が違えば、そのアカウントの `api-cache.json` から判定し、そこにもなければ共有しない
+- 答えるまでの間にアカウントが変わったら、答えを使わず、そのモデルの記録を消す（`VrmModConfig.withSelection`）
+- `vrmmod.json` に保存できなかった設定はゲームを閉じるまで使い、保存できるまで設定画面に警告を出す（`VrmModClient.isConfigSaved`）
 - R18 は `age_limit` の `is_r18` または `is_adult`
+
+### アカウントの切り替え (`ModelRestorer`)
+- アカウントは `/api/account` の `user_detail.user.id` で見分ける。モデル一覧の取得時に分かり、`vrmmod-vroidhub-token.json` と `api-cache.json` の `accountId` に保存する。ID はログに出さない
+- ログアウト中と、アカウントが分からない間は共有しない。ログインすると不明に戻り、直後の一覧の取得で分かる
+- ログインしてアカウントが分かったとき1回だけ、選択中のモデルを、そのアカウントで最後に選んだモデルに戻す。記録がなければ変えない。起動・参加・設定の保存では戻さない
+- ログイン直後の一覧の取得が終わるまで、自分のモデルの自動ダウンロードを待つ。前のアカウントのモデルを取りに行って失敗しないようにするため
 
 ### 見る側 (`MultiplayModelHandler`, `OtherPlayerModelTracker`)
 - 1秒ごとに、クライアントのレベルにいるプレイヤーのうち近い人から取得を始める。同時に2件（解析中を含む）、同じ人は1件まで。同じ人の取得開始は30秒以上空ける

@@ -56,7 +56,8 @@ When the server also has this mod installed, each player's VRoid Hub model is vi
 - When you share a model, the model data is sent to the computers of players on the same server. This cannot be undone
 - To stop sharing, turn off "Share my model" in the settings
 - Models that allow both use by other users and avatar use by everyone on VRoid Hub are shared without confirmation
-- Your other models are shared only if you choose "Share" on the confirmation screen shown when you select them. Your answer is saved and also applies to other servers you join
+- Your other models are shared only if you choose "Share" on the confirmation screen shown when you select them. Your answer is saved for each VRoid Hub account and also applies to other servers you join
+- When you log in with a different account, the model you last selected with that account is used again. If you have not selected one with that account yet, the model does not change. Either way, answers given with the previous account are not used
 - Other people's models without these permissions are not shared and are only shown to you
 - To change your answer, or after changing the permissions on VRoid Hub, select the same model again
 - Local `.vrm` files are not shared

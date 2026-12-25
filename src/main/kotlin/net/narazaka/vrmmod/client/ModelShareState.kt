@@ -62,6 +62,9 @@ class ModelShareState {
         fun isFresh(nowMs: Long) = nowMs in issuedAtMs until renewAtMs
     }
 
+    /** The account of the license, the request and the failure. Kept while logged out. */
+    private var accountId: String? = null
+
     private var held: Held? = null
 
     /** The only request whose result is used. */
@@ -71,6 +74,9 @@ class ModelShareState {
 
     private var hasAnnounced = false
     private var announced: SharedModel? = null
+
+    /** The account whose license was announced. */
+    private var announcedBy: String? = null
 
     /** Set when only the user can resolve a failure. */
     var stop: ShareBlocker? = null
@@ -89,9 +95,12 @@ class ModelShareState {
             actions += ShareAction.Announce(null)
         }
         val next = if (wanted is Desired.Share && license != null) wanted.toSharedModel(license)
-        else announced?.takeIf { it.modelId == wanted.modelId && (wanted !is Desired.Share || it.isR18 == wanted.isR18) }
+        else announced?.takeIf {
+            announcedBy == accountId && it.modelId == wanted.modelId && (wanted !is Desired.Share || it.isR18 == wanted.isR18)
+        }
         if (next != announced) {
             announced = next
+            announcedBy = accountId
             actions += ShareAction.Announce(next)
         }
         if (wanted is Desired.Share && license == null && issuing == null && !requestsPaused && !isWaitingForRetry(nowMs)) {
@@ -124,6 +133,13 @@ class ModelShareState {
         issuing = null
         failedAtMs = null
         stop = null
+    }
+
+    /** Must be called when the account has become known, even if it is the same one. */
+    fun onAccountKnown(accountId: String) {
+        if (accountId == this.accountId) return
+        this.accountId = accountId
+        onReselected()
     }
 
     /** Allows issuing again after a failure that only the user can resolve. */

@@ -84,7 +84,7 @@ class VRoidHubSelectionTest {
 
     @Test
     fun `selected model is judged from the lists fetched just now`() {
-        fun judge(lists: ApiResponseCache) = judgeSelection("1", lists.copy(fetchedAt = minutesAgo(0)))
+        fun judge(lists: ApiResponseCache) = judgeSelection("1", lists.copy(fetchedAt = minutesAgo(0), accountId = "a"), "a")
         assertEquals(SelectionJudgment(VRoidHubSelection("1", false, true), needsAnswer = false), judge(cache(own = listOf(model()))))
         assertEquals(SelectionJudgment(VRoidHubSelection("1", true, true), needsAnswer = false), judge(cache(hearts = listOf(model(r18 = true)))))
         assertEquals(SelectionJudgment(VRoidHubSelection("1", false, null), needsAnswer = true), judge(cache(own = listOf(model(available = false)))))
@@ -94,16 +94,25 @@ class VRoidHubSelectionTest {
 
     @Test
     fun `selected model is unverified unless the lists were fetched just now`() {
-        assertEquals(unverified, judgeSelection("1", null))
+        assertEquals(unverified, judgeSelection("1", null, "a"))
         for (fetchedAt in listOf("", "broken", minutesAgo(2), minutesAgo(7 * 24 * 60), minutesAgo(-60))) {
-            assertEquals(unverified, judgeSelection("1", cache(own = listOf(model())).copy(fetchedAt = fetchedAt)), fetchedAt)
-            assertEquals(unverified, judgeSelection("1", cache(own = listOf(model(available = false))).copy(fetchedAt = fetchedAt)), fetchedAt)
+            for (own in listOf(model(), model(available = false)))
+                assertEquals(unverified, judgeSelection("1", cache(own = listOf(own)).copy(fetchedAt = fetchedAt, accountId = "a"), "a"), fetchedAt)
+        }
+    }
+
+    @Test
+    fun `selected model is unverified unless the lists are those of the account`() {
+        for ((listsAccountId, accountId) in listOf("a" to "b", "a" to "", "" to "a", "" to "")) {
+            for (own in listOf(model(), model(available = false)))
+                assertEquals(unverified, judgeSelection("1", cache(own = listOf(own)).copy(fetchedAt = minutesAgo(0), accountId = listsAccountId), accountId))
         }
     }
 
     @Test
     fun `selected model that is gone from the lists is unverified`() {
-        assertEquals(unverified, judgeSelection("1", cache(own = listOf(model("2")), hearts = listOf(model("3"))).copy(fetchedAt = minutesAgo(0))))
+        val lists = cache(own = listOf(model("2")), hearts = listOf(model("3"))).copy(fetchedAt = minutesAgo(0), accountId = "a")
+        assertEquals(unverified, judgeSelection("1", lists, "a"))
     }
 
     @Test

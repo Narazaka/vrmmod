@@ -365,6 +365,58 @@ class ModelShareStateTest {
     }
 
     @Test
+    fun `logging in again with the same account keeps the license`() {
+        state.onAccountKnown("a")
+        establish()
+        assertEquals(listOf(Announce(null)), tick(1000, Desired.None), "Logged out")
+        state.resume()
+        state.onAccountKnown("a")
+        assertEquals(listOf(Announce(shared("L1"))), tick(2000))
+    }
+
+    @Test
+    fun `license of another account is neither used nor announced`() {
+        for (loggedOutForLong in listOf(true, false)) {
+            state.onDisconnected()
+            state.onAccountKnown("a")
+            establish()
+            if (loggedOutForLong) assertEquals(listOf(Announce(null)), tick(1000, Desired.None))
+            state.onAccountKnown("b")
+            assertEquals(if (loggedOutForLong) emptyList() else listOf(Announce(null)), tick(2000, paused = true))
+            state.onIssued(tick(3000).ticket(), license("L2", 3000), 3000)
+            assertEquals(listOf(Announce(shared("L2"))), tick(3000))
+        }
+    }
+
+    @Test
+    fun `license requested by another account is discarded`() {
+        state.onAccountKnown("a")
+        val old = tick(0).ticket()
+        state.onAccountKnown("b")
+        state.onIssued(old, license("L1", 0), 500)
+        assertNull(state.onIssueFailed(old, FailureKind.REJECTED, 500))
+        assertNull(state.stop)
+        state.onIssued(tick(1000).ticket(), license("L2", 0), 1500)
+        assertEquals(listOf(Announce(shared("L2"))), tick(2000))
+    }
+
+    @Test
+    fun `stop and retry interval of another account do not apply`() {
+        for (kind in listOf(FailureKind.REJECTED, UNAUTHORIZED, TRANSIENT)) {
+            state.onDisconnected()
+            state.onAccountKnown("a")
+            state.onIssueFailed(tick(0).ticket(), kind, 0)
+            val stop = state.stop
+            state.onAccountKnown("a")
+            assertEquals(stop, state.stop, "$kind")
+            assertEquals(emptyList<ShareAction>(), tick(1000), "$kind")
+            state.onAccountKnown("b")
+            assertNull(state.stop, "$kind")
+            assertEquals(1, tick(2000).size, "$kind")
+        }
+    }
+
+    @Test
     fun `losing the connection without leaving keeps what was announced`() {
         establish()
         assertEquals(emptyList<ShareAction>(), tick(1000, Desired.None, connected = false))

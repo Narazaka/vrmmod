@@ -7,32 +7,59 @@ import net.narazaka.vrmmod.vroidhub.*
 import dev.architectury.platform.Platform
 import net.minecraft.Util
 import net.minecraft.client.Minecraft
-import net.minecraft.network.chat.Component
 import java.util.concurrent.CompletableFuture
 
 /** Shares the user's own VRoid Hub model with the players on the same server. Must be used on the client thread. */
 object ModelSharing {
     private val state = ModelShareState()
     private val notices = ShareNotices()
+    private val restorer = ModelRestorer()
     private var account = ShareAccount()
 
     /** Running license requests by ticket. */
     private val issues = mutableMapOf<Int, CompletableFuture<Result<DownloadLicense>>>()
 
-    /** Running fetch of the model lists, from which a model without a record is judged. */
+    /** Running fetch of the model lists, which tells the account and from which a model without a record is judged. */
     private var listsFetch: CompletableFuture<*>? = null
 
+    /** Whether the user has logged in just now, so that the selected model may change when the account is known. */
+    val isIdentifyingAccount: Boolean get() = restorer.isPending && listsFetch != null
+
     /** Returns why the model is not shared, or null if it may be shared or no VRoid Hub model is used. */
-    fun currentBlocker(): ShareBlocker? = account.blocker(VrmModClient.currentConfig, state.stop)
+    private fun currentBlocker(): ShareBlocker? = account.blocker(VrmModClient.currentConfig, state.stop)
+
+    /** Returns [currentBlocker] if the user should be told about it now. */
+    fun shownBlocker(): ShareBlocker? = currentBlocker().takeUnless { it == ShareBlocker.NEED_RESELECT && listsFetch != null }
 
     /** Must be called when the token, the app or the cached model lists may have changed. */
     fun refreshAccount() {
         account = ShareAccount.load(Platform.getGameFolder(), VrmModClient.currentConfig)
+        if (account.accountId.isNotEmpty()) state.onAccountKnown(account.accountId)
+    }
+
+    /** Must be called when the user has logged in, before the model lists are fetched. */
+    fun onLoggedIn() {
+        restorer.onLoggedIn()
+        resume()
     }
 
     /** The user is not told to select a model until [fetch] is done, as the model may turn out to be shareable. */
     fun onFetchingModelLists(fetch: CompletableFuture<*>) {
         listsFetch = fetch
+    }
+
+    private fun onModelListsFetched() {
+        listsFetch = null
+        refreshAccount()
+        if (!restorer.isPending) return
+        val restored = restorer.restore(VrmModConfig.load(Platform.getGameFolder().resolve("config").toFile()), account.accountId)
+        if (restored == null) {
+            OwnVRoidHubModel.resume()
+            return
+        }
+        VrmModClient.applyConfig(restored)
+        refreshAccount()
+        if (restored.activeVRoidHubModelId != null) OwnVRoidHubModel.load(Minecraft.getInstance().player?.uuid, redownload = true)
     }
 
     /** Must be called every second. */
@@ -45,10 +72,7 @@ object ModelSharing {
                 state.onIssueFailed(ticket, failureKind(e), nowMs)?.let(notices::onStopped)
             }
         }
-        if (listsFetch?.isDone == true) {
-            listsFetch = null
-            refreshAccount()
-        }
+        if (listsFetch?.isDone == true) onModelListsFetched()
 
         val connected = isConnected()
         for (action in state.tick(nowMs, connected, desired(), VRoidHubApi.areAutoRequestsPaused(nowMs))) {
@@ -59,9 +83,7 @@ object ModelSharing {
         }
 
         if (connected && listsFetch == null && Minecraft.getInstance().screen == null) {
-            notices.next(currentBlocker())?.let {
-                VrmModClient.showChat(Component.literal("[VRM Mod] ").append(Component.translatable(it.messageKey)))
-            }
+            notices.next(currentBlocker())?.let { VrmModClient.showChat(it.messageKey) }
         }
     }
 
@@ -76,6 +98,7 @@ object ModelSharing {
     /** Must be called when the user has selected a model, even if it is the same one. */
     fun onReselected() {
         state.onReselected()
+        restorer.onReselected()
         refreshAccount()
     }
 
@@ -104,12 +127,7 @@ object ModelSharing {
     private fun issue(modelId: String): CompletableFuture<Result<DownloadLicense>> {
         VrmMod.logger.info("Issuing a multiplay license for VRoid Hub model {}", modelId)
         val configDir = Platform.getGameFolder().resolve("config")
-        return CompletableFuture.supplyAsync({
-            runCatching {
-                VRoidHubAuth.withToken(configDir, VRoidHubConfig.load(configDir)) { token ->
-                    VRoidHubApi.postDownloadLicenseMultiplay(token.accessToken, modelId)
-                }.getOrThrow()
-            }
-        }, Util.ioPool())
+        val account = account
+        return CompletableFuture.supplyAsync({ account.issueLicense(configDir, modelId) }, Util.ioPool())
     }
 }

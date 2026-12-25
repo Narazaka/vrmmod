@@ -2,7 +2,9 @@ package net.narazaka.vrmmod.vroidhub
 
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import net.narazaka.vrmmod.VrmMod
 import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
 import java.net.http.HttpRequest
 import java.nio.file.Path
@@ -20,6 +22,8 @@ data class SavedToken(
     val refreshToken: String = "",
     val expiresAt: Long = 0,
     val scope: String = "",
+    /** VRoid Hub user ID. Empty until [VRoidHubAuth.saveAccountId] is called after a login. */
+    val accountId: String = "",
 ) {
     val isExpired: Boolean get() = System.currentTimeMillis() / 1000 >= expiresAt
 }
@@ -103,10 +107,11 @@ object VRoidHubAuth {
 
         val response = refreshToken(config, current.refreshToken)
         synchronized(fileLock) {
-            if (loadToken(configDir) == current) {
+            val saved = loadToken(configDir)
+            if (saved?.accessToken == current.accessToken) {
                 val refreshed = response
                     .getOrElse { e -> throw if (isRefused(e)) NotLoggedInException().initCause(e) else e }
-                    .toSavedToken(previous = current)
+                    .toSavedToken(previous = saved)
                 writeToken(configDir, refreshed)
                 return refreshed
             }
@@ -139,6 +144,21 @@ object VRoidHubAuth {
 
     fun saveToken(configDir: Path, token: TokenResponse) = writeToken(configDir, token.toSavedToken())
 
+    /**
+     * Records the account of [token], if [accountId] is not empty.
+     * Returns false if the user has logged out or logged in again in the meantime. Nothing is recorded then.
+     */
+    fun saveAccountId(configDir: Path, token: SavedToken, accountId: String): Boolean = synchronized(fileLock) {
+        val saved = loadToken(configDir)
+        if (saved?.accessToken != token.accessToken) return false
+        try {
+            if (accountId.isNotEmpty() && accountId != saved.accountId) writeToken(configDir, saved.copy(accountId = accountId))
+        } catch (e: IOException) {
+            VrmMod.logger.warn("Failed to save the VRoid Hub account", e)
+        }
+        return true
+    }
+
     fun loadToken(configDir: Path): SavedToken? = synchronized(fileLock) {
         val file = tokenFile(configDir)
         if (!file.exists()) return null
@@ -169,6 +189,7 @@ object VRoidHubAuth {
         refreshToken = refresh_token.ifEmpty { previous.refreshToken },
         expiresAt = System.currentTimeMillis() / 1000 + expires_in,
         scope = scope.ifEmpty { previous.scope },
+        accountId = previous.accountId,
     )
 
     private fun postToken(params: Map<String, String>): Result<TokenResponse> = runCatching {

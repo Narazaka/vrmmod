@@ -35,10 +35,11 @@ data class SelectionJudgment(val selection: VRoidHubSelection, val needsAnswer: 
 
 /**
  * [lists] must have been fetched for this selection, or be null if that failed.
- * A model that cannot be verified with them must not be shared, as its permissions may have changed.
+ * [accountId] is the account that is logged in now, or empty if unknown.
+ * A model that cannot be verified with the lists of the account must not be shared, as its permissions may have changed.
  */
-fun judgeSelection(modelId: String, lists: ApiResponseCache?): SelectionJudgment {
-    val selection = lists?.takeIf { it.isRecent }?.let { resolveSelection(modelId, recorded = null, it) }
+fun judgeSelection(modelId: String, lists: ApiResponseCache?, accountId: String): SelectionJudgment {
+    val selection = lists?.takeIf { it.isRecent && it.isOf(accountId) }?.let { resolveSelection(modelId, recorded = null, it) }
         ?: return SelectionJudgment(VRoidHubSelection(modelId), needsAnswer = false)
     return SelectionJudgment(selection, needsAnswer = selection.shareable == null)
 }
