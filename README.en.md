@@ -39,6 +39,7 @@ If your own OAuth app (`config/vrmmod-vroidhub-secrets.json`) does not have the 
 When the server also has this mod installed, each player's VRoid Hub model is visible to other players. This works on dedicated servers and in worlds opened to LAN.
 
 - Install the same version of this mod on both the server and the clients. You can still connect if some players or the server use v0.1.0, but players on v0.1.0 and players on newer versions cannot see each other's models. If the server uses v0.1.0, players on newer versions cannot see each other's models either
+- On NeoForge, update the server first. A v0.1.0 server may stop when a player who shares a model leaves while players with a different version are online
 - The server also needs the dependencies (except Mod Menu)
 - If the server does not have the mod, only your own model is displayed as usual
 - VRoid Hub models are not saved to disk. They are downloaded each time you launch the game, so they cannot be displayed offline
