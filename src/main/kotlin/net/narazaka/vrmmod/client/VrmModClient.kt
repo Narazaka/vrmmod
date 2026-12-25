@@ -2,6 +2,7 @@ package net.narazaka.vrmmod.client
 
 import net.narazaka.vrmmod.VrmMod
 import net.narazaka.vrmmod.animation.AnimationConfig
+import net.narazaka.vrmmod.network.VrmModClientNetwork
 import net.narazaka.vrmmod.render.VrmPlayerManager
 import net.narazaka.vrmmod.vroidhub.*
 import com.mojang.blaze3d.platform.InputConstants
@@ -35,6 +36,8 @@ object VrmModClient {
 
     fun init() {
         VrmMod.logger.info("Initializing VRM Mod client")
+
+        VrmModClientNetwork.register()
 
         // Register keybinding
         KeyMappingRegistry.register(VRM_KEY)

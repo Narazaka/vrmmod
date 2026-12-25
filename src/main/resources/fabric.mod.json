@@ -12,10 +12,16 @@
   "icon": "",
   "environment": "*",
   "entrypoints": {
-    "client": [
+    "main": [
       {
         "adapter": "kotlin",
         "value": "net.narazaka.vrmmod.platform.VrmModFabric"
+      }
+    ],
+    "client": [
+      {
+        "adapter": "kotlin",
+        "value": "net.narazaka.vrmmod.platform.VrmModFabricClient"
       }
     ],
     "modmenu": [

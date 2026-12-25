@@ -18,18 +18,18 @@ modId = "neoforge"
 type = "required"
 versionRange = "[${neoforgeVersion},)"
 ordering = "NONE"
-side = "CLIENT"
+side = "BOTH"
 
 [[dependencies.vrmmod]]
 modId = "minecraft"
 type = "required"
 versionRange = "[${minecraftVersion},)"
 ordering = "NONE"
-side = "CLIENT"
+side = "BOTH"
 
 [[dependencies.vrmmod]]
 modId = "architectury"
 type = "required"
 versionRange = "[${architecturyVersion},)"
 ordering = "NONE"
-side = "CLIENT"
+side = "BOTH"

@@ -51,6 +51,7 @@ afterEvaluate {
     loom.runConfigs.create("client2") {
         client()
         programArgs("--username=Player2")
+        runDir = rootProject.file("run/${stonecutter.current.version}-$loader-client2").relativeTo(projectDir).path
     }
 }
 

@@ -2,8 +2,13 @@ package net.narazaka.vrmmod.network
 
 import net.narazaka.vrmmod.VrmMod
 import dev.architectury.networking.NetworkManager
+//? if HAS_CUSTOM_PAYLOAD {
+import dev.architectury.platform.Platform
+import dev.architectury.utils.Env
+//?}
 import net.minecraft.server.level.ServerPlayer
 
+/** Network registration for both clients and dedicated servers. Must not reference client-only classes. */
 object VrmModNetwork {
     fun register() {
         VrmMod.logger.info("Registering VRM mod network packets")
@@ -23,15 +28,9 @@ object VrmModNetwork {
             }
         }
 
-        // Register S2C receiver (client handles PlayerModel)
-        NetworkManager.registerReceiver(
-            NetworkManager.s2c(),
-            PlayerModelPayload.TYPE,
-            PlayerModelPayload.CODEC,
-        ) { payload, context ->
-            context.queue {
-                MultiplayModelHandler.handlePlayerModel(payload)
-            }
+        // On clients, registering the S2C receiver also registers the type, and registering it twice throws
+        if (Platform.getEnvironment() == Env.SERVER) {
+            NetworkManager.registerS2CPayloadType(PlayerModelPayload.TYPE, PlayerModelPayload.CODEC)
         }
         //?} else {
         /*// Register C2S receiver (server handles ModelAnnounce)
@@ -45,17 +44,6 @@ object VrmModNetwork {
                 if (player is ServerPlayer) {
                     VrmModServer.handleModelAnnounce(player, payload)
                 }
-            }
-        }
-
-        // Register S2C receiver (client handles PlayerModel)
-        NetworkManager.registerReceiver(
-            NetworkManager.Side.S2C,
-            PlayerModelPayload.PACKET_ID,
-        ) { buf, context ->
-            val payload = PlayerModelPayload.decode(buf)
-            context.queue {
-                MultiplayModelHandler.handlePlayerModel(payload)
             }
         }*/
         //?}
