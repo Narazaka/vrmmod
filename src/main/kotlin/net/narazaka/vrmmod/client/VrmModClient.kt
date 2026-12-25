@@ -2,6 +2,7 @@ package net.narazaka.vrmmod.client
 
 import net.narazaka.vrmmod.VrmMod
 import net.narazaka.vrmmod.animation.AnimationConfig
+import net.narazaka.vrmmod.network.MultiplayModelHandler
 import net.narazaka.vrmmod.network.VrmModClientNetwork
 import net.narazaka.vrmmod.render.VrmPlayerManager
 import net.narazaka.vrmmod.vroidhub.VRoidHubModelCache
@@ -60,6 +61,7 @@ object VrmModClient {
             val config = VrmModConfig.load(configDir)
             currentConfig = config
             ModelSharing.onJoin()
+            MultiplayModelHandler.reset()
 
             when (config.modelSource) {
                 ModelSource.LOCAL -> {
@@ -82,7 +84,7 @@ object VrmModClient {
             VrmPlayerManager.clear()
             OwnVRoidHubModel.onQuit()
             ModelSharing.onQuit()
-            net.narazaka.vrmmod.network.MultiplayModelHandler.reset()
+            MultiplayModelHandler.reset()
         }
 
         // Every second
@@ -92,6 +94,7 @@ object VrmModClient {
                 val nowMs = System.currentTimeMillis()
                 OwnVRoidHubModel.tick(nowMs)
                 ModelSharing.tick(nowMs)
+                MultiplayModelHandler.tick(nowMs)
             }
         }
     }

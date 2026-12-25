@@ -2,117 +2,97 @@ package net.narazaka.vrmmod.network
 
 import net.narazaka.vrmmod.VrmMod
 import net.narazaka.vrmmod.animation.AnimationConfig
+import net.narazaka.vrmmod.client.VrmModClient
+import net.narazaka.vrmmod.network.OtherPlayerModelTracker.Fetch
+import net.narazaka.vrmmod.network.OtherPlayerModelTracker.Settings
 import net.narazaka.vrmmod.render.VrmPlayerManager
 import net.narazaka.vrmmod.vroidhub.*
 import net.minecraft.Util
 import net.minecraft.client.Minecraft
-import java.util.UUID
+import java.io.File
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
 
+/** Fetches and shows the models that other players share. Must be used on the client thread. */
 object MultiplayModelHandler {
-    private var loginNotificationShown = false
-    private val downloadingPlayers = ConcurrentHashMap.newKeySet<UUID>()
-    /** In-memory cache of VRM bytes downloaded via multiplay license (not persisted to disk). */
-    private val multiplayModelCache = ConcurrentHashMap<String, ByteArray>()
+    private val tracker = OtherPlayerModelTracker()
+
+    /** Running downloads, including those that are no longer needed. */
+    private val downloads = mutableMapOf<Fetch, CompletableFuture<Result<ByteArray>>>()
+
+    /** Running parses, including those that are no longer needed. */
+    private val parses = mutableMapOf<Fetch, CompletableFuture<*>>()
+
+    private val configDir: File get() = Minecraft.getInstance().gameDirectory.resolve("config")
 
     fun handlePlayerModel(payload: PlayerModelPayload) {
+        val player = payload.playerUUID
+        if (player == Minecraft.getInstance().player?.uuid) return
+        val model = payload.model?.takeIf { it.isValid() }
+        if (model != payload.model) VrmMod.logger.warn("Player {} shares an invalid VRM model", player)
+
+        val update = tracker.update(player, model)
+        if (update.unload) VrmPlayerManager.unload(player)
+        update.newScale?.let { VrmPlayerManager.get(player)?.cachedScale = it }
+    }
+
+    /** Must be called every second. */
+    fun tick(nowMs: Long) {
+        // The results are collected here because Minecraft discards the tasks passed to execute when disconnecting.
+        for ((fetch, download) in downloads.filterValues { it.isDone }) {
+            downloads.remove(fetch)
+            if (tracker.isCurrent(fetch)) onDownloaded(fetch, download.join(), nowMs)
+        }
+        parses.values.removeIf { it.isDone }
+
         val mc = Minecraft.getInstance()
-        val localPlayerUuid = mc.player?.uuid
+        val self = mc.player ?: return
+        val level = mc.level ?: return
+        val nearby = level.players().filter { it.uuid != self.uuid }.sortedBy { it.distanceToSqr(self) }.map { it.uuid }
+        val config = VrmModClient.currentConfig
+        val settings = Settings(
+            showOthers = config.showOtherPlayerModels,
+            showR18 = config.showR18Models,
+            maxModels = config.maxOtherPlayerModels.coerceIn(0, 100),
+            maxMegabytes = config.maxOtherPlayerModelMegabytes.coerceIn(1, 500),
+        )
+        val outdatedFetches = (downloads.keys + parses.keys).filterNot(tracker::isCurrent).map { it.player }.toSet()
+        val plan = tracker.tick(nowMs, nearby, settings, VRoidHubApi.areAutoRequestsPaused(nowMs), outdatedFetches)
+        plan.unload.forEach(VrmPlayerManager::unload)
+        for (fetch in plan.fetch) downloads[fetch] = download(fetch, settings.maxMegabytes * 1024L * 1024L)
+    }
 
-        // Don't handle our own model
-        if (payload.playerUUID == localPlayerUuid) return
+    /** Must be called on joining and leaving, as a proxy may move the player to another server without leaving. */
+    fun reset() = tracker.clear().forEach(VrmPlayerManager::unload)
 
-        val model = payload.model
-        if (model == null) {
-            // Player cleared model or disconnected
-            VrmPlayerManager.unload(payload.playerUUID)
-            downloadingPlayers.remove(payload.playerUUID)
-            return
-        }
-
-        // Check if already loaded with same model
-        val existingState = VrmPlayerManager.get(payload.playerUUID)
-        if (existingState != null) {
-            VrmPlayerManager.unload(payload.playerUUID)
-        }
-
-        // Check VRoid Hub login status
-        val configDir = mc.gameDirectory.resolve("config")
-        val vroidConfig = VRoidHubConfig.load(configDir.toPath())
-        if (!vroidConfig.isAvailable) {
-            showLoginNotificationOnce()
-            return
-        }
-
-        if (downloadingPlayers.contains(payload.playerUUID)) return
-        downloadingPlayers.add(payload.playerUUID)
-
-        val modelId = model.modelId
-        val scale = model.scale
-        val normalMode = model.normalMode
-
-        CompletableFuture.supplyAsync({
-            val token = VRoidHubAuth.getValidToken(configDir.toPath(), vroidConfig).getOrElse { e ->
-                if (e is NotLoggedInException) mc.execute { showLoginNotificationOnce() }
-                else VrmMod.logger.error("Failed to get VRoid Hub token for multiplay download", e)
-                return@supplyAsync null
+    private fun download(fetch: Fetch, maxBytes: Long): CompletableFuture<Result<ByteArray>> {
+        VrmMod.logger.info("Downloading the VRM model of player {}", fetch.player)
+        val tokenDir = configDir.toPath()
+        return CompletableFuture.supplyAsync({
+            runCatching {
+                val token = VRoidHubAuth.loadToken(tokenDir)?.takeUnless { it.isExpired }
+                VRoidHubApi.downloadSharedModel(fetch.model.licenseId, token?.accessToken, maxBytes).getOrThrow()
             }
+        }, Util.ioPool())
+    }
 
-            // Check in-memory cache first
-            val cached = multiplayModelCache[modelId]
-            if (cached != null) {
-                VrmMod.logger.info("Loading multiplayer VRM from memory cache for model {}", modelId)
-                return@supplyAsync cached
-            }
-
-            val vrmBytes = VRoidHubApi.downloadSharedModel(model.licenseId, token.accessToken, Long.MAX_VALUE).getOrElse { e ->
-                VrmMod.logger.error("Failed to download VRM for model {}", modelId, e)
-                return@supplyAsync null
-            }
-            multiplayModelCache[modelId] = vrmBytes
-            VrmMod.logger.info("Multiplayer VRM downloaded and memory-cached: {} ({} bytes)", modelId, vrmBytes.size)
-            vrmBytes
-        }, Util.ioPool()).thenAccept { vrmBytes ->
-            downloadingPlayers.remove(payload.playerUUID)
-            if (vrmBytes != null) {
-                mc.execute {
-                    val animationConfig = AnimationConfig.load(configDir).copy(normalMode = normalMode)
-                    VrmPlayerManager.loadFromBytes(
-                        payload.playerUUID, vrmBytes, "multiplay:$modelId", null, animationConfig, true,
-                        onLoaded = { state ->
-                            VrmMod.logger.info(
-                                "Applying multiplay scale {} (local was {}) for player {}",
-                                scale, state.cachedScale, payload.playerUUID,
-                            )
-                            state.cachedScale = scale
-                        },
-                    )
-                }
-            } else {
-                VrmMod.logger.warn("Could not load VRM for player {}", payload.playerUUID)
-            }
-        }.exceptionally { e ->
-            downloadingPlayers.remove(payload.playerUUID)
-            VrmMod.logger.error("Multiplay model download failed", e)
-            null
+    private fun onDownloaded(fetch: Fetch, result: Result<ByteArray>, nowMs: Long) {
+        result.onSuccess { show(fetch, it) }.onFailure { e ->
+            val kind = failureKind(e)
+            VrmMod.logger.warn("Could not download the VRM model of player {}: {} ({})", fetch.player, e.message, kind)
+            tracker.onFailed(fetch, kind, nowMs)
         }
     }
 
-    private fun showLoginNotificationOnce() {
-        if (loginNotificationShown) return
-        loginNotificationShown = true
-        VrmMod.logger.info("Other players have VRM models but VRoid Hub is not logged in")
-        Minecraft.getInstance().execute {
-            Minecraft.getInstance().gui.chat.addMessage(
-                net.minecraft.network.chat.Component.literal("[VRM Mod] Other players have VRM avatars. Log in to VRoid Hub in VRM Mod settings to see them.")
-            )
-        }
-    }
-
-    fun reset() {
-        loginNotificationShown = false
-        downloadingPlayers.clear()
-        multiplayModelCache.clear()
+    private fun show(fetch: Fetch, vrm: ByteArray) {
+        val animationConfig = AnimationConfig.load(configDir).copy(normalMode = fetch.model.normalMode)
+        VrmPlayerManager.unload(fetch.player)
+        parses[fetch] = VrmPlayerManager.loadFromBytes(
+            fetch.player, vrm, "multiplay:${fetch.model.modelId}", null, animationConfig, true,
+            onLoaded = { state ->
+                val scale = tracker.onShown(fetch)
+                if (scale != null) state.cachedScale = scale else VrmPlayerManager.unload(fetch.player)
+            },
+            onFailed = { tracker.onFailed(fetch, FailureKind.BROKEN, System.currentTimeMillis()) },
+        )
     }
 }

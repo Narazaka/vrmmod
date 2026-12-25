@@ -46,23 +46,23 @@ object VrmPlayerManager {
      * @param file the VRM file to load
      * @param onLoaded called on the client thread. An exception in it makes the load fail
      * @param onFailed called on the client thread. Neither callback is called if the player is unloaded first
+     * @return done when the file is parsed, even if the player has been unloaded
      */
-    fun loadFromBytes(playerUUID: UUID, vrmBytes: ByteArray, label: String, animationDir: File? = null, animationConfig: AnimationConfig = AnimationConfig(), useVrmaAnimation: Boolean = true, onLoaded: ((VrmState) -> Unit)? = null, onFailed: ((Throwable) -> Unit)? = null) {
+    fun loadFromBytes(playerUUID: UUID, vrmBytes: ByteArray, label: String, animationDir: File? = null, animationConfig: AnimationConfig = AnimationConfig(), useVrmaAnimation: Boolean = true, onLoaded: ((VrmState) -> Unit)? = null, onFailed: ((Throwable) -> Unit)? = null): CompletableFuture<*> =
         loadInternal(playerUUID, label, { java.io.ByteArrayInputStream(vrmBytes) }, animationDir, animationConfig, useVrmaAnimation, onLoaded, onFailed)
-    }
 
     fun loadLocal(playerUUID: UUID, file: File, animationDir: File? = null, animationConfig: AnimationConfig = AnimationConfig(), useVrmaAnimation: Boolean = true, onLoaded: ((VrmState) -> Unit)? = null, onFailed: ((Throwable) -> Unit)? = null) {
         loadInternal(playerUUID, file.name, { file.inputStream() }, animationDir, animationConfig, useVrmaAnimation, onLoaded, onFailed)
     }
 
-    private fun loadInternal(playerUUID: UUID, label: String, inputStreamProvider: () -> InputStream, animationDir: File?, animationConfig: AnimationConfig, useVrmaAnimation: Boolean, onLoaded: ((VrmState) -> Unit)?, onFailed: ((Throwable) -> Unit)?) {
+    private fun loadInternal(playerUUID: UUID, label: String, inputStreamProvider: () -> InputStream, animationDir: File?, animationConfig: AnimationConfig, useVrmaAnimation: Boolean, onLoaded: ((VrmState) -> Unit)?, onFailed: ((Throwable) -> Unit)?): CompletableFuture<*> {
         // Skip if already loaded or currently loading
         val ticket = Any()
         if (states.containsKey(playerUUID) || loading.putIfAbsent(playerUUID, ticket) != null) {
-            return
+            return CompletableFuture.completedFuture(null)
         }
 
-        CompletableFuture.supplyAsync {
+        return CompletableFuture.supplyAsync {
             VrmMod.logger.info("Parsing VRM file for player {}: {}", playerUUID, label)
             val model = inputStreamProvider().use { VrmParser.parse(it) }
 
