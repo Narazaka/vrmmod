@@ -189,9 +189,11 @@ object VrmModClient {
         val configDir = Minecraft.getInstance().gameDirectory.resolve("config")
         val vroidConfig = VRoidHubConfig.load(configDir.toPath())
         if (!vroidConfig.isAvailable) return
+        val selection = resolveSelection(modelId, currentConfig.vroidHubSelection, null)
+        val mayShare = currentConfig.shareOwnModel && selection?.shareable == true
 
         CompletableFuture.supplyAsync({
-            VRoidHubAuth.withToken(configDir.toPath(), vroidConfig) { token ->
+            if (!mayShare) null else VRoidHubAuth.withToken(configDir.toPath(), vroidConfig) { token ->
                 VRoidHubApi.postDownloadLicenseMultiplay(token.accessToken, modelId)
             }.getOrElse { e ->
                 VrmMod.logger.warn("Failed to get multiplay license: {}", e.message)

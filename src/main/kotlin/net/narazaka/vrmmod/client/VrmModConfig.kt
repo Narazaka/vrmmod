@@ -1,6 +1,8 @@
 package net.narazaka.vrmmod.client
 
 import net.narazaka.vrmmod.VrmMod
+import net.narazaka.vrmmod.vroidhub.VRoidHubSelection
+import net.narazaka.vrmmod.vroidhub.fromJsonWithoutNulls
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import java.io.File
@@ -43,6 +45,16 @@ data class VrmModConfig(
     val modelSource: ModelSource = ModelSource.LOCAL,
     /** VRoid Hub API cache TTL in minutes. Model lists are cached and refreshed after this period. */
     val vroidHubCacheTtlMinutes: Int = 10080,
+    /** Show the own VRoid Hub model to other players. */
+    val shareOwnModel: Boolean = true,
+    val showOtherPlayerModels: Boolean = true,
+    val showR18Models: Boolean = false,
+    /** Max number of other players' models shown at once (0-100). */
+    val maxOtherPlayerModels: Int = 10,
+    /** Max size of another player's model in MB (1-500). */
+    val maxOtherPlayerModelMegabytes: Int = 50,
+    /** Recorded when the user selects a model. Not to be trusted if its model ID differs from [vroidHubModelId]. */
+    val vroidHubSelection: VRoidHubSelection? = null,
 ) {
     /** Resolves localModelPath to a File, supporting both absolute and relative paths.
      *  Relative paths are resolved from the Minecraft game directory. */
@@ -77,7 +89,7 @@ data class VrmModConfig(
             }
             return try {
                 val text = configFile.readText()
-                gson.fromJson(text, VrmModConfig::class.java) ?: VrmModConfig()
+                gson.fromJsonWithoutNulls(text, VrmModConfig::class.java) ?: VrmModConfig()
             } catch (e: Exception) {
                 VrmMod.logger.error("Failed to load config from {}", configFile.absolutePath, e)
                 VrmModConfig()

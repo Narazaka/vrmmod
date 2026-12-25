@@ -6,6 +6,7 @@ import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.components.CycleButton
 import net.minecraft.client.gui.components.EditBox
+import net.minecraft.client.gui.screens.ConfirmScreen
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
 import net.narazaka.vrmmod.VrmMod
@@ -25,7 +26,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
     private enum class Tab { SETTINGS, VROID_HUB }
 
     private enum class VRoidHubState {
-        LOADING, NOT_CONFIGURED, LOGIN, LOGGING_IN, LOGGED_IN, LOADING_MODELS, ERROR,
+        NOT_STARTED, LOADING, NOT_CONFIGURED, LOGIN, LOGGING_IN, LOGGED_IN, ERROR,
     }
 
     // --- Tab state ---
@@ -50,17 +51,23 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
     private var normalModeButton: CycleButton<net.narazaka.vrmmod.animation.NormalMode>? = null
     private var useDegenerateQuadRenderTypeToggle: CycleButton<Boolean>? = null
     private var useShadeColorTintToggle: CycleButton<Boolean>? = null
+    private var shareOwnModelToggle: CycleButton<Boolean>? = null
+    private var showOtherPlayerModelsToggle: CycleButton<Boolean>? = null
+    private var showR18ModelsToggle: CycleButton<Boolean>? = null
+    private var maxOtherPlayerModelsInput: EditBox? = null
+    private var maxOtherPlayerModelMegabytesInput: EditBox? = null
     private var vroidHubCacheTtlInput: EditBox? = null
 
     // --- VRoid Hub state ---
-    private var vroidHubState = VRoidHubState.LOADING
+    private var vroidHubState = VRoidHubState.NOT_STARTED
     private var errorMessage = ""
-    private var userName = ""
     private var vroidConfig = VRoidHubConfig()
     private var authSession: AuthSession? = null
     private var codeInput: EditBox? = null
-    private var heartModels: List<CharacterModel> = emptyList()
-    private var myModels: List<CharacterModel> = emptyList()
+    private var modelLists = ApiResponseCache()
+    private val userName get() = modelLists.userName
+    private val heartModels get() = modelLists.hearts
+    private val myModels get() = modelLists.accountModels
     private var selectedModel: CharacterModel? = null
     private var scrollOffset = 0
     private var detailScrollOffset = 0
@@ -68,7 +75,6 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
     private var detailVisibleLines = 0
     private var useModelButton: Button? = null
     private var loginUrl = ""
-    private var vroidHubInitialized = false
 
     private val configDir get() = Minecraft.getInstance().gameDirectory.resolve("config")
 
@@ -93,7 +99,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
                 Button.builder(Component.translatable("vrmmod.menu.vroidhub")) { _ ->
                     if (activeTab != Tab.VROID_HUB) {
                         activeTab = Tab.VROID_HUB
-                        if (!vroidHubInitialized) initVRoidHub() else buildWidgets()
+                        if (vroidHubState == VRoidHubState.NOT_STARTED) initVRoidHub() else buildWidgets()
                     }
                 }.bounds(90, tabY, 80, 16).build().also { it.active = activeTab != Tab.VROID_HUB }
             )
@@ -243,6 +249,36 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
         list.addWidgetRow(Component.translatable("vrmmod.config.use_shade_color_tint"), Component.translatable("vrmmod.config.use_shade_color_tint.tooltip"), useShadeColorTintToggle!!)
         list.addWidgetRow(Component.translatable("vrmmod.config.use_degenerate_quad_render_type"), Component.translatable("vrmmod.config.use_degenerate_quad_render_type.tooltip"), useDegenerateQuadRenderTypeToggle!!)
 
+        shareOwnModelToggle = CycleButton.onOffBuilder(config.shareOwnModel)
+            .displayOnlyValue()
+            .create(0, 0, 100, 20, Component.translatable("vrmmod.config.share_own_model"))
+
+        showOtherPlayerModelsToggle = CycleButton.onOffBuilder(config.showOtherPlayerModels)
+            .displayOnlyValue()
+            .create(0, 0, 100, 20, Component.translatable("vrmmod.config.show_other_player_models"))
+
+        showR18ModelsToggle = CycleButton.onOffBuilder(config.showR18Models)
+            .displayOnlyValue()
+            .create(0, 0, 100, 20, Component.translatable("vrmmod.config.show_r18_models"))
+
+        maxOtherPlayerModelsInput = EditBox(font, 0, 0, 100, 18, Component.translatable("vrmmod.config.max_other_player_models")).also {
+            it.setMaxLength(10)
+            it.value = config.maxOtherPlayerModels.toString()
+        }
+
+        maxOtherPlayerModelMegabytesInput = EditBox(font, 0, 0, 100, 18, Component.translatable("vrmmod.config.max_other_player_model_mb")).also {
+            it.setMaxLength(10)
+            it.value = config.maxOtherPlayerModelMegabytes.toString()
+        }
+
+        // Multiplayer category
+        list.addCategory(Component.translatable("vrmmod.config.category.multiplayer"))
+        list.addWidgetRow(Component.translatable("vrmmod.config.share_own_model"), Component.translatable("vrmmod.config.share_own_model.tooltip"), shareOwnModelToggle!!)
+        list.addWidgetRow(Component.translatable("vrmmod.config.show_other_player_models"), Component.translatable("vrmmod.config.show_other_player_models.tooltip"), showOtherPlayerModelsToggle!!)
+        list.addWidgetRow(Component.translatable("vrmmod.config.show_r18_models"), Component.translatable("vrmmod.config.show_r18_models.tooltip"), showR18ModelsToggle!!)
+        list.addWidgetRow(Component.translatable("vrmmod.config.max_other_player_models"), Component.translatable("vrmmod.config.max_other_player_models.tooltip"), maxOtherPlayerModelsInput!!)
+        list.addWidgetRow(Component.translatable("vrmmod.config.max_other_player_model_mb"), Component.translatable("vrmmod.config.max_other_player_model_mb.tooltip"), maxOtherPlayerModelMegabytesInput!!)
+
         // VRoid Hub category
         if (vroidConfig.isAvailable) {
             list.addCategory(Component.translatable("vrmmod.vroidhub.title"))
@@ -262,14 +298,20 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
 
     private fun saveSettings() {
         val oldConfig = VrmModConfig.load(configDir)
-        val newConfig = VrmModConfig(
+        val newConfig = oldConfig.copy(
             localModelPath = modelPathInput?.value?.ifBlank { null },
             animationDir = animDirInput?.value?.ifBlank { null },
             useVrmaAnimation = useVrmaToggle?.value ?: true,
             firstPersonMode = firstPersonButton?.value ?: FirstPersonMode.VRM_MC_CAMERA,
-            vroidHubModelId = oldConfig.vroidHubModelId,
             modelSource = modelSourceButton?.value ?: ModelSource.LOCAL,
-            vroidHubCacheTtlMinutes = vroidHubCacheTtlInput?.value?.toIntOrNull() ?: 10080,
+            vroidHubCacheTtlMinutes = vroidHubCacheTtlInput?.value?.toIntOrNull() ?: oldConfig.vroidHubCacheTtlMinutes,
+            shareOwnModel = shareOwnModelToggle?.value ?: oldConfig.shareOwnModel,
+            showOtherPlayerModels = showOtherPlayerModelsToggle?.value ?: oldConfig.showOtherPlayerModels,
+            showR18Models = showR18ModelsToggle?.value ?: oldConfig.showR18Models,
+            maxOtherPlayerModels = maxOtherPlayerModelsInput?.value?.toIntOrNull()?.coerceIn(0, 100)
+                ?: oldConfig.maxOtherPlayerModels,
+            maxOtherPlayerModelMegabytes = maxOtherPlayerModelMegabytesInput?.value?.toIntOrNull()?.coerceIn(1, 500)
+                ?: oldConfig.maxOtherPlayerModelMegabytes,
         )
         VrmModClient.currentConfig = newConfig
         VrmModConfig.save(configDir, newConfig)
@@ -324,7 +366,6 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
     // ========================================================================
 
     private fun initVRoidHub() {
-        vroidHubInitialized = true
         if (!vroidConfig.isAvailable) {
             showVRoidHubState(VRoidHubState.NOT_CONFIGURED)
             return
@@ -338,24 +379,35 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
         if (activeTab == Tab.VROID_HUB) buildWidgets()
     }
 
-    private fun loadModels(forceRefresh: Boolean = false) {
+    private fun loadModels(forceRefresh: Boolean = false) = fetchModelLists(forceRefresh, onFailed = ::showError) {
+        modelLists = it
+        selectedModel = null; scrollOffset = 0; showVRoidHubState(VRoidHubState.LOGGED_IN)
+    }
+
+    /** Shows the login instead of calling [onFailed] if VRoid Hub does not accept the token. */
+    private fun fetchModelLists(forceRefresh: Boolean, onFailed: (Throwable) -> Unit, onFetched: (ApiResponseCache) -> Unit) {
+        // A button that was removed keeps the focus, so a key can still press it while loading or at the login.
+        if (vroidHubState == VRoidHubState.LOADING || vroidHubState == VRoidHubState.LOGIN) return
         showVRoidHubState(VRoidHubState.LOADING)
         val config = vroidConfig
         val tokenDir = configDir.toPath()
-        CompletableFuture.supplyAsync({ VRoidHubAuth.getValidToken(tokenDir, config) }, Util.ioPool())
-            .thenAccept { result ->
-                Minecraft.getInstance().execute {
-                    result.onSuccess { token ->
-                        showVRoidHubState(VRoidHubState.LOADING_MODELS)
-                        fetchUserAndModels(token.accessToken, forceRefresh)
-                    }.onFailure { e ->
-                        if (e is NotLoggedInException) {
-                            e.cause?.let { VrmMod.logger.warn("VRoid Hub refused to refresh the token", it) }
-                            setupLoginState()
-                        } else showError(e)
-                    }
+        val gameDir = Minecraft.getInstance().gameDirectory.toPath()
+        val ttlMinutes = VrmModClient.currentConfig.vroidHubCacheTtlMinutes
+        CompletableFuture.supplyAsync({
+            val cached = if (forceRefresh) null else VRoidHubModelCache.loadApiCache(gameDir)?.takeUnless { it.isExpired(ttlMinutes) }
+            if (cached != null) VRoidHubAuth.getValidToken(tokenDir, config).map { cached }
+            else VRoidHubAuth.withToken(tokenDir, config) { VRoidHubModelCache.fetchApiCache(gameDir, tokenDir, it) }
+        }, Util.ioPool()).thenAccept { result ->
+            Minecraft.getInstance().execute {
+                result.onSuccess(onFetched).onFailure { e ->
+                    if (failureKind(e) == FailureKind.UNAUTHORIZED) {
+                        val reason = if (e is NotLoggedInException) e.cause else e
+                        reason?.let { VrmMod.logger.warn("VRoid Hub did not accept the token", it) }
+                        setupLoginState()
+                    } else onFailed(e)
                 }
             }
+        }
     }
 
     private fun showError(e: Throwable) {
@@ -441,6 +493,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
                             CompletableFuture.runAsync({ VRoidHubAuth.revokeToken(vroidConfig, token.accessToken) }, Util.ioPool())
                         }
                         VRoidHubAuth.deleteToken(configDir.toPath())
+                        VRoidHubModelCache.deleteApiCache(Minecraft.getInstance().gameDirectory.toPath())
                         setupLoginState()
                     }.bounds(275, height - 26, 60, 20).build()
                 )
@@ -477,7 +530,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
                 guiGraphics.drawCenteredString(font, Component.translatable("vrmmod.vroidhub.not_configured.hint1"), width / 2, height / 2, 0xAAAAAA)
                 guiGraphics.drawCenteredString(font, Component.translatable("vrmmod.vroidhub.not_configured.hint2"), width / 2, height / 2 + 12, 0xAAAAAA)
             }
-            VRoidHubState.LOADING, VRoidHubState.LOADING_MODELS -> {
+            VRoidHubState.NOT_STARTED, VRoidHubState.LOADING -> {
                 guiGraphics.drawCenteredString(font, Component.translatable("vrmmod.vroidhub.loading"), width / 2, height / 2, 0xAAAAAA)
             }
             VRoidHubState.LOGIN -> {
@@ -557,49 +610,15 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
         val session = authSession ?: return
         val config = vroidConfig
         val tokenDir = configDir.toPath()
+        val gameDir = Minecraft.getInstance().gameDirectory.toPath()
         CompletableFuture.supplyAsync({
-            VRoidHubAuth.exchangeToken(config, code, session).mapCatching { VRoidHubAuth.saveToken(tokenDir, it) }
+            VRoidHubAuth.exchangeToken(config, code, session).mapCatching {
+                check(VRoidHubModelCache.deleteApiCache(gameDir)) { "Could not delete the model lists of the previous account" }
+                VRoidHubAuth.saveToken(tokenDir, it)
+            }
         }, Util.ioPool()).thenAccept { result ->
             Minecraft.getInstance().execute {
                 result.onSuccess { loadModels() }.onFailure { showError(it) }
-            }
-        }
-    }
-
-    private fun fetchUserAndModels(accessToken: String, forceRefresh: Boolean = false) {
-        val gameDir = Minecraft.getInstance().gameDirectory.toPath()
-        val ttlMinutes = VrmModClient.currentConfig.vroidHubCacheTtlMinutes
-
-        // Try cached data first
-        if (!forceRefresh) {
-            val cached = VRoidHubModelCache.loadApiCache(gameDir)
-            if (cached != null && !cached.isExpired(ttlMinutes)) {
-                userName = cached.userName
-                heartModels = cached.hearts; myModels = cached.accountModels
-                selectedModel = null; scrollOffset = 0; showVRoidHubState(VRoidHubState.LOGGED_IN)
-                return
-            }
-        }
-
-        CompletableFuture.supplyAsync({
-            Triple(VRoidHubApi.getAccount(accessToken).getOrNull(),
-                VRoidHubApi.getHearts(accessToken).getOrElse { emptyList() },
-                VRoidHubApi.getAccountCharacterModels(accessToken).getOrElse { emptyList() })
-        }, Util.ioPool()).thenAccept { (account, hearts, mine) ->
-            Minecraft.getInstance().execute {
-                val name = account?.user_detail?.user?.name ?: ""
-                userName = name
-                heartModels = hearts; myModels = mine
-
-                // Save to cache
-                VRoidHubModelCache.saveApiCache(gameDir, net.narazaka.vrmmod.vroidhub.ApiResponseCache(
-                    fetchedAt = java.time.Instant.now().toString(),
-                    userName = name,
-                    hearts = hearts,
-                    accountModels = mine,
-                ))
-
-                selectedModel = null; scrollOffset = 0; showVRoidHubState(VRoidHubState.LOGGED_IN)
             }
         }
     }
@@ -609,13 +628,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
         val seen = mutableSetOf<String>(); val result = mutableListOf<CharacterModel>()
         for (model in myModels + heartModels) {
             if (model.id in seen) continue; seen.add(model.id)
-            if (model.id !in myIds) {
-                val meta = model.latest_character_model_version?.vrm_meta
-                val v10 = model.latest_character_model_version?.spec_version?.startsWith("1") == true
-                val ok = if (v10 && meta != null) meta.avatarPermission == "everyone"
-                         else model.license?.characterization_allowed_user == "everyone"
-                if (!ok) continue
-            }
+            if (model.id !in myIds && !model.allowsAvatarUseByEveryone()) continue
             result.add(model)
         }
         return result
@@ -630,9 +643,57 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
         return "$prefix$name$age"
     }
 
-    private fun onModelConfirmed(model: CharacterModel) {
+    /** Fetches the lists again, as the permissions may have changed since they were shown. */
+    private fun onModelConfirmed(model: CharacterModel) = fetchModelLists(
+        forceRefresh = true,
+        onFailed = { e ->
+            VrmMod.logger.warn("Failed to refresh the VRoid Hub model lists", e)
+            resumeModelSelection(model, fetched = null)
+        },
+    ) { resumeModelSelection(model, it) }
+
+    /** Uses [model], unless the user has left the list while waiting. [fetched] is null if the lists could not be fetched. */
+    private fun resumeModelSelection(model: CharacterModel, fetched: ApiResponseCache?) {
+        if (fetched != null) modelLists = fetched
+        val refreshed = (myModels + heartModels).find { it.id == model.id } ?: model
+        selectedModel = refreshed
+        scrollOffset = scrollOffset.coerceIn(0, maxOf(0, getAllDisplayModels().size - 1))
+        showVRoidHubState(VRoidHubState.LOGGED_IN)
+        if (minecraft!!.screen === this && activeTab == Tab.VROID_HUB) judgeAndUseModel(refreshed, fetched)
+    }
+
+    private fun judgeAndUseModel(model: CharacterModel, fetched: ApiResponseCache?) {
+        val (selection, needsAnswer) = judgeSelection(model.id, fetched)
+        val canShare = VrmModConfig.load(configDir).shareOwnModel && hasMultiplayScope(vroidConfig.scope)
+        if (!needsAnswer || !canShare) {
+            useModel(model, selection)
+            return
+        }
+
+        val confirmScreen = ConfirmScreen(
+            { share ->
+                minecraft!!.setScreen(this)
+                useModel(model, selection.copy(shareable = share))
+            },
+            Component.translatable("vrmmod.sharing.confirm.title"),
+            Component.translatable("vrmmod.sharing.confirm.message"),
+            Component.translatable("vrmmod.sharing.confirm.share"),
+            Component.translatable("vrmmod.sharing.confirm.private"),
+        )
+        minecraft!!.setScreen(confirmScreen)
+        // The screen appears after a wait, so a key or click meant for something else must not press the button to share,
+        // which gets the focus after keyboard input.
+        confirmScreen.focused = null
+        confirmScreen.setDelay(20)
+    }
+
+    private fun useModel(model: CharacterModel, selection: VRoidHubSelection) {
         val config = VrmModConfig.load(configDir)
-        val newConfig = config.copy(vroidHubModelId = model.id, modelSource = ModelSource.VROID_HUB)
+        val newConfig = config.copy(
+            vroidHubModelId = model.id,
+            modelSource = ModelSource.VROID_HUB,
+            vroidHubSelection = selection,
+        )
         VrmModConfig.save(configDir, newConfig); VrmModClient.currentConfig = newConfig
         val versionId = model.latest_character_model_version?.id ?: ""
         Minecraft.getInstance().player?.let { VrmModClient.loadVRoidHubModelFromScreen(it.uuid, versionId) }
