@@ -23,6 +23,17 @@ class VRoidHubConfigTest {
     }
 
     @Test
+    fun `config without scope uses the default`(@TempDir tempDir: Path) {
+        val file = tempDir.resolve("vrmmod-vroidhub-secrets.json").toFile()
+        for (json in listOf("""{"clientId": "custom_id", "clientSecret": "custom_secret"}""", """{"clientId": "custom_id", "clientSecret": "custom_secret", "scope": null}""")) {
+            file.writeText(json)
+            assertEquals(VRoidHubConfig("custom_id", "custom_secret", "multiplay default"), VRoidHubConfig.load(tempDir), json)
+        }
+        file.writeText("""{"clientId": "custom_id", "clientSecret": "custom_secret", "scope": "default"}""")
+        assertEquals("default", VRoidHubConfig.load(tempDir).scope)
+    }
+
+    @Test
     fun `load falls back to default when JSON is malformed`(@TempDir tempDir: Path) {
         val file = tempDir.resolve("vrmmod-vroidhub-secrets.json").toFile()
         file.writeText("not valid json {{{")

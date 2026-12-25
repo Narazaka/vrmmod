@@ -326,41 +326,49 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
     private fun initVRoidHub() {
         vroidHubInitialized = true
         if (!vroidConfig.isAvailable) {
-            vroidHubState = VRoidHubState.NOT_CONFIGURED
-            buildWidgets()
+            showVRoidHubState(VRoidHubState.NOT_CONFIGURED)
             return
         }
-        val token = VRoidHubAuth.loadToken(configDir.toPath())
-        if (token != null && !token.isExpired) {
-            vroidHubState = VRoidHubState.LOADING_MODELS
-            buildWidgets()
-            fetchUserAndModels(token.accessToken)
-        } else if (token != null) {
-            vroidHubState = VRoidHubState.LOADING
-            buildWidgets()
-            CompletableFuture.supplyAsync {
-                VRoidHubAuth.refreshToken(vroidConfig, token.refreshToken)
-            }.thenAccept { result ->
+        loadModels()
+    }
+
+    /** Leaves the settings tab as it is, because rebuilding it would discard unsaved input. */
+    private fun showVRoidHubState(state: VRoidHubState) {
+        vroidHubState = state
+        if (activeTab == Tab.VROID_HUB) buildWidgets()
+    }
+
+    private fun loadModels(forceRefresh: Boolean = false) {
+        showVRoidHubState(VRoidHubState.LOADING)
+        val config = vroidConfig
+        val tokenDir = configDir.toPath()
+        CompletableFuture.supplyAsync({ VRoidHubAuth.getValidToken(tokenDir, config) }, Util.ioPool())
+            .thenAccept { result ->
                 Minecraft.getInstance().execute {
-                    result.onSuccess { newToken ->
-                        VRoidHubAuth.saveToken(configDir.toPath(), newToken)
-                        vroidHubState = VRoidHubState.LOADING_MODELS
-                        buildWidgets()
-                        fetchUserAndModels(newToken.access_token)
-                    }.onFailure { setupLoginState() }
+                    result.onSuccess { token ->
+                        showVRoidHubState(VRoidHubState.LOADING_MODELS)
+                        fetchUserAndModels(token.accessToken, forceRefresh)
+                    }.onFailure { e ->
+                        if (e is NotLoggedInException) {
+                            e.cause?.let { VrmMod.logger.warn("VRoid Hub refused to refresh the token", it) }
+                            setupLoginState()
+                        } else showError(e)
+                    }
                 }
             }
-        } else {
-            setupLoginState()
-        }
+    }
+
+    private fun showError(e: Throwable) {
+        VrmMod.logger.warn("VRoid Hub login or token refresh failed", e)
+        errorMessage = e.message ?: "Unknown"
+        showVRoidHubState(VRoidHubState.ERROR)
     }
 
     private fun setupLoginState() {
-        vroidHubState = VRoidHubState.LOGIN
         val (url, session) = VRoidHubAuth.buildAuthorizeUrl(vroidConfig)
         authSession = session
         loginUrl = url
-        buildWidgets()
+        showVRoidHubState(VRoidHubState.LOGIN)
     }
 
     private fun buildVRoidHubWidgets() {
@@ -380,8 +388,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
                     Button.builder(Component.translatable("vrmmod.vroidhub.authenticate")) { _ ->
                         val code = codeInput?.value?.trim() ?: ""
                         if (code.isNotBlank() && authSession != null) {
-                            vroidHubState = VRoidHubState.LOGGING_IN
-                            buildWidgets()
+                            showVRoidHubState(VRoidHubState.LOGGING_IN)
                             exchangeToken(code)
                         }
                     }.bounds(width / 2 - 100, height / 2 + 30, 200, 20).build()
@@ -424,23 +431,24 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
                 }
 
                 addRenderableWidget(
-                    Button.builder(Component.translatable("vrmmod.vroidhub.refresh")) { _ ->
-                        val token = VRoidHubAuth.loadToken(configDir.toPath())
-                        if (token != null && !token.isExpired) {
-                            vroidHubState = VRoidHubState.LOADING_MODELS; buildWidgets()
-                            fetchUserAndModels(token.accessToken, forceRefresh = true)
-                        }
-                    }.bounds(210, height - 26, 60, 20).build()
+                    Button.builder(Component.translatable("vrmmod.vroidhub.refresh")) { _ -> loadModels(forceRefresh = true) }
+                        .bounds(210, height - 26, 60, 20).build()
                 )
 
                 addRenderableWidget(
                     Button.builder(Component.translatable("vrmmod.vroidhub.logout")) { _ ->
                         VRoidHubAuth.loadToken(configDir.toPath())?.let { token ->
-                            CompletableFuture.runAsync { VRoidHubAuth.revokeToken(vroidConfig, token.accessToken) }
+                            CompletableFuture.runAsync({ VRoidHubAuth.revokeToken(vroidConfig, token.accessToken) }, Util.ioPool())
                         }
                         VRoidHubAuth.deleteToken(configDir.toPath())
                         setupLoginState()
                     }.bounds(275, height - 26, 60, 20).build()
+                )
+            }
+            VRoidHubState.ERROR -> {
+                addRenderableWidget(
+                    Button.builder(Component.translatable("vrmmod.vroidhub.refresh")) { _ -> loadModels() }
+                        .bounds(width / 2 - 30, height / 2 + 20, 60, 20).build()
                 )
             }
             else -> {}
@@ -547,18 +555,15 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
 
     private fun exchangeToken(code: String) {
         val session = authSession ?: return
-        CompletableFuture.supplyAsync { VRoidHubAuth.exchangeToken(vroidConfig, code, session) }
-            .thenAccept { result ->
-                Minecraft.getInstance().execute {
-                    result.onSuccess { token ->
-                        VRoidHubAuth.saveToken(configDir.toPath(), token)
-                        vroidHubState = VRoidHubState.LOADING_MODELS; buildWidgets()
-                        fetchUserAndModels(token.access_token)
-                    }.onFailure { e ->
-                        vroidHubState = VRoidHubState.ERROR; errorMessage = e.message ?: "Unknown"; buildWidgets()
-                    }
-                }
+        val config = vroidConfig
+        val tokenDir = configDir.toPath()
+        CompletableFuture.supplyAsync({
+            VRoidHubAuth.exchangeToken(config, code, session).mapCatching { VRoidHubAuth.saveToken(tokenDir, it) }
+        }, Util.ioPool()).thenAccept { result ->
+            Minecraft.getInstance().execute {
+                result.onSuccess { loadModels() }.onFailure { showError(it) }
             }
+        }
     }
 
     private fun fetchUserAndModels(accessToken: String, forceRefresh: Boolean = false) {
@@ -571,16 +576,16 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
             if (cached != null && !cached.isExpired(ttlMinutes)) {
                 userName = cached.userName
                 heartModels = cached.hearts; myModels = cached.accountModels
-                vroidHubState = VRoidHubState.LOGGED_IN; selectedModel = null; scrollOffset = 0; buildWidgets()
+                selectedModel = null; scrollOffset = 0; showVRoidHubState(VRoidHubState.LOGGED_IN)
                 return
             }
         }
 
-        CompletableFuture.supplyAsync {
+        CompletableFuture.supplyAsync({
             Triple(VRoidHubApi.getAccount(accessToken).getOrNull(),
                 VRoidHubApi.getHearts(accessToken).getOrElse { emptyList() },
                 VRoidHubApi.getAccountCharacterModels(accessToken).getOrElse { emptyList() })
-        }.thenAccept { (account, hearts, mine) ->
+        }, Util.ioPool()).thenAccept { (account, hearts, mine) ->
             Minecraft.getInstance().execute {
                 val name = account?.user_detail?.user?.name ?: ""
                 userName = name
@@ -594,7 +599,7 @@ class VrmModScreen(private val parent: Screen?) : Screen(Component.translatable(
                     accountModels = mine,
                 ))
 
-                vroidHubState = VRoidHubState.LOGGED_IN; selectedModel = null; scrollOffset = 0; buildWidgets()
+                selectedModel = null; scrollOffset = 0; showVRoidHubState(VRoidHubState.LOGGED_IN)
             }
         }
     }

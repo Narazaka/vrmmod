@@ -11,6 +11,7 @@ import com.mojang.blaze3d.platform.InputConstants
 import dev.architectury.event.events.client.ClientPlayerEvent
 import dev.architectury.event.events.client.ClientTickEvent
 import dev.architectury.registry.client.keymappings.KeyMappingRegistry
+import net.minecraft.Util
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
 import java.io.File
@@ -126,18 +127,11 @@ object VrmModClient {
         val vroidConfig = VRoidHubConfig.load(configDir.toPath())
         if (!vroidConfig.isAvailable) return
 
-        CompletableFuture.supplyAsync {
+        CompletableFuture.supplyAsync({
             // Ensure valid token
-            var token = VRoidHubAuth.loadToken(configDir.toPath()) ?: return@supplyAsync null
-            if (token.isExpired) {
-                val refreshResult = VRoidHubAuth.refreshToken(vroidConfig, token.refreshToken)
-                refreshResult.onSuccess { newToken ->
-                    VRoidHubAuth.saveToken(configDir.toPath(), newToken)
-                    token = VRoidHubAuth.loadToken(configDir.toPath())!!
-                }.onFailure { e ->
-                    VrmMod.logger.error("VRoid Hub token refresh failed", e)
-                    return@supplyAsync null
-                }
+            val token = VRoidHubAuth.getValidToken(configDir.toPath(), vroidConfig).getOrElse { e ->
+                VrmMod.logger.error("Failed to get VRoid Hub token", e)
+                return@supplyAsync null
             }
 
             // Check cache: use knownVersionId if provided, otherwise try API cache,
@@ -171,7 +165,7 @@ object VrmModClient {
             val file = VRoidHubModelCache.cacheModel(gameDir, modelId, versionId, vrmBytes)
             VrmMod.logger.info("VRoid Hub model cached: {}", file.absolutePath)
             file
-        }.thenAccept { file ->
+        }, Util.ioPool()).thenAccept { file ->
             if (file != null) {
                 VrmMod.logger.info("VRoid Hub model ready, loading: {}", file.absolutePath)
                 Minecraft.getInstance().execute {
@@ -196,14 +190,14 @@ object VrmModClient {
         val vroidConfig = VRoidHubConfig.load(configDir.toPath())
         if (!vroidConfig.isAvailable) return
 
-        CompletableFuture.supplyAsync {
-            val token = VRoidHubAuth.loadToken(configDir.toPath()) ?: return@supplyAsync null
-            val licenseResult = VRoidHubApi.postDownloadLicenseMultiplay(token.accessToken, modelId)
-            licenseResult.getOrElse { e ->
+        CompletableFuture.supplyAsync({
+            VRoidHubAuth.withToken(configDir.toPath(), vroidConfig) { token ->
+                VRoidHubApi.postDownloadLicenseMultiplay(token.accessToken, modelId)
+            }.getOrElse { e ->
                 VrmMod.logger.warn("Failed to get multiplay license: {}", e.message)
                 null
             }
-        }.thenAccept { license ->
+        }, Util.ioPool()).thenAccept { license ->
             if (!VrmModClientNetwork.canServerReceive()) return@thenAccept
             VrmModClientNetwork.send(license?.let {
                 SharedModel(modelId, it.character_model_version_id, it.id, scale, normalMode, isR18 = true)

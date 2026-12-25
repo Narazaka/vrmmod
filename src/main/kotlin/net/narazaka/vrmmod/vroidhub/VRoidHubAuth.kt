@@ -2,11 +2,9 @@ package net.narazaka.vrmmod.vroidhub
 
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
-import java.net.URI
+import java.io.File
 import java.net.URLEncoder
-import java.net.http.HttpClient
 import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -21,17 +19,22 @@ data class SavedToken(
     val accessToken: String = "",
     val refreshToken: String = "",
     val expiresAt: Long = 0,
+    val scope: String = "",
 ) {
     val isExpired: Boolean get() = System.currentTimeMillis() / 1000 >= expiresAt
 }
 
+fun hasMultiplayScope(scope: String): Boolean = "multiplay" in scope.split(" ")
+
 object VRoidHubAuth {
     private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
-    private val httpClient: HttpClient = HttpClient.newBuilder()
-        .followRedirects(HttpClient.Redirect.NEVER)
-        .build()
     private const val REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob"
-    private const val BASE_URL = "https://hub.vroid.com"
+
+    /** Held while a refresh request is running. */
+    private val refreshLock = Any()
+
+    /** Held only while the token file is accessed, so that the client thread can take it. */
+    private val fileLock = Any()
 
     fun generateCodeVerifier(): String {
         val bytes = ByteArray(64)
@@ -51,11 +54,11 @@ object VRoidHubAuth {
         val challenge = generateCodeChallenge(verifier)
         val state = generateCodeVerifier().take(32)
 
-        val url = "$BASE_URL/oauth/authorize" +
+        val url = "${VRoidHubApi.baseUrl}/oauth/authorize" +
             "?response_type=code" +
             "&client_id=${enc(config.clientId)}" +
             "&redirect_uri=${enc(REDIRECT_URI)}" +
-            "&scope=default" +
+            "&scope=${enc(config.scope)}" +
             "&state=${enc(state)}" +
             "&code_challenge=${enc(challenge)}" +
             "&code_challenge_method=S256"
@@ -71,10 +74,52 @@ object VRoidHubAuth {
             "grant_type" to "authorization_code",
             "code" to code,
             "code_verifier" to session.codeVerifier,
-        ))
+        )).recoverCatching { e ->
+            if (e !is VRoidHubException || !isRefused(e)) throw e
+            // 401 is invalid_client in RFC 6749, while a wrong code is answered with 400.
+            val refused = if (e.status == 401) "app credentials (clientId / clientSecret)" else "authorization code"
+            throw VRoidHubException(e.status, "VRoid Hub did not accept the $refused")
+        }
     }
 
-    fun refreshToken(config: VRoidHubConfig, refreshToken: String): Result<TokenResponse> {
+    /**
+     * Returns the saved token, refreshing it first if it has expired or is the one that VRoid Hub rejected.
+     * Waits for the network, so call it on `Util.ioPool()`, not on the client thread or the common pool.
+     */
+    fun getValidToken(configDir: Path, config: VRoidHubConfig, rejectedAccessToken: String? = null): Result<SavedToken> =
+        runCatching { synchronized(refreshLock) { loadOrRefreshToken(configDir, config, rejectedAccessToken) } }
+
+    /** Calls [block] with a valid token, and once more with a refreshed one if VRoid Hub answers 401. */
+    fun <T> withToken(configDir: Path, config: VRoidHubConfig, block: (SavedToken) -> Result<T>): Result<T> {
+        val token = getValidToken(configDir, config).getOrElse { return Result.failure(it) }
+        val result = block(token)
+        if ((result.exceptionOrNull() as? VRoidHubException)?.status != 401) return result
+        return block(getValidToken(configDir, config, token.accessToken).getOrElse { return Result.failure(it) })
+    }
+
+    private tailrec fun loadOrRefreshToken(configDir: Path, config: VRoidHubConfig, rejectedAccessToken: String?): SavedToken {
+        val current = loadToken(configDir) ?: throw NotLoggedInException()
+        if (!current.isExpired && current.accessToken != rejectedAccessToken) return current
+
+        val response = refreshToken(config, current.refreshToken)
+        synchronized(fileLock) {
+            if (loadToken(configDir) == current) {
+                val refreshed = response
+                    .getOrElse { e -> throw if (isRefused(e)) NotLoggedInException().initCause(e) else e }
+                    .toSavedToken(previous = current)
+                writeToken(configDir, refreshed)
+                return refreshed
+            }
+        }
+        // The user logged out or logged in again in the meantime, so the response is about a token no longer in use.
+        return loadOrRefreshToken(configDir, config, rejectedAccessToken)
+    }
+
+    /** Whether VRoid Hub refused the token or code itself, so that only logging in again helps. */
+    private fun isRefused(e: Throwable): Boolean =
+        failureKind(e).let { it == FailureKind.UNAUTHORIZED || it == FailureKind.REJECTED }
+
+    private fun refreshToken(config: VRoidHubConfig, refreshToken: String): Result<TokenResponse> {
         return postToken(mapOf(
             "client_id" to config.clientId,
             "client_secret" to config.clientSecret,
@@ -83,73 +128,60 @@ object VRoidHubAuth {
         ))
     }
 
-    fun revokeToken(config: VRoidHubConfig, accessToken: String): Result<Unit> {
-        return try {
-            val body = mapOf(
-                "client_id" to config.clientId,
-                "client_secret" to config.clientSecret,
-                "token" to accessToken,
-            )
-            val request = HttpRequest.newBuilder()
-                .uri(URI.create("$BASE_URL/oauth/revoke"))
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .header("X-Api-Version", "11")
-                .POST(HttpRequest.BodyPublishers.ofString(formEncode(body)))
-                .build()
-            httpClient.send(request, HttpResponse.BodyHandlers.ofString())
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    fun saveToken(configDir: Path, token: TokenResponse) {
-        val saved = SavedToken(
-            accessToken = token.access_token,
-            refreshToken = token.refresh_token,
-            expiresAt = System.currentTimeMillis() / 1000 + token.expires_in,
+    fun revokeToken(config: VRoidHubConfig, accessToken: String): Result<Unit> = runCatching {
+        val params = mapOf(
+            "client_id" to config.clientId,
+            "client_secret" to config.clientSecret,
+            "token" to accessToken,
         )
-        val file = configDir.resolve("vrmmod-vroidhub-token.json").toFile()
-        file.parentFile?.mkdirs()
-        file.writeText(gson.toJson(saved))
+        VRoidHubApi.requestText(buildFormRequest("/oauth/revoke", params))
     }
 
-    fun loadToken(configDir: Path): SavedToken? {
-        val file = configDir.resolve("vrmmod-vroidhub-token.json").toFile()
+    fun saveToken(configDir: Path, token: TokenResponse) = writeToken(configDir, token.toSavedToken())
+
+    fun loadToken(configDir: Path): SavedToken? = synchronized(fileLock) {
+        val file = tokenFile(configDir)
         if (!file.exists()) return null
-        return try {
-            gson.fromJson(file.readText(), SavedToken::class.java)
+        try {
+            gson.fromJsonWithoutNulls(file.readText(), SavedToken::class.java)
         } catch (e: Exception) {
             null
         }
     }
 
     fun deleteToken(configDir: Path) {
-        configDir.resolve("vrmmod-vroidhub-token.json").toFile().delete()
+        synchronized(fileLock) { tokenFile(configDir).delete() }
     }
 
-    private fun postToken(params: Map<String, String>): Result<TokenResponse> {
-        return try {
-            val request = HttpRequest.newBuilder()
-                .uri(URI.create("$BASE_URL/oauth/token"))
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .header("X-Api-Version", "11")
-                .POST(HttpRequest.BodyPublishers.ofString(formEncode(params)))
-                .build()
-            val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString())
-            if (response.statusCode() == 200) {
-                Result.success(gson.fromJson(response.body(), TokenResponse::class.java))
-            } else {
-                val error = try { gson.fromJson(response.body(), VRoidHubError::class.java) } catch (_: Exception) { null }
-                Result.failure(RuntimeException("Token request failed: ${response.statusCode()} ${error?.message ?: response.body()}"))
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
+    private fun writeToken(configDir: Path, token: SavedToken) {
+        synchronized(fileLock) {
+            val file = tokenFile(configDir)
+            file.parentFile?.mkdirs()
+            file.writeText(gson.toJson(token))
         }
     }
 
-    private fun formEncode(params: Map<String, String>): String =
-        params.entries.joinToString("&") { "${enc(it.key)}=${enc(it.value)}" }
+    private fun tokenFile(configDir: Path): File = configDir.resolve("vrmmod-vroidhub-token.json").toFile()
 
-    private fun enc(s: String): String = URLEncoder.encode(s, Charsets.UTF_8)
+    /** Values that the response omits are taken over from [previous]. */
+    private fun TokenResponse.toSavedToken(previous: SavedToken = SavedToken()) = SavedToken(
+        accessToken = access_token,
+        refreshToken = refresh_token.ifEmpty { previous.refreshToken },
+        expiresAt = System.currentTimeMillis() / 1000 + expires_in,
+        scope = scope.ifEmpty { previous.scope },
+    )
+
+    private fun postToken(params: Map<String, String>): Result<TokenResponse> = runCatching {
+        VRoidHubApi.requestJson<TokenResponse, TokenResponse>(buildFormRequest("/oauth/token", params), TokenResponse::class.java) {
+            it.takeIf { token -> token.access_token.isNotEmpty() }
+        }
+    }
+
+    private fun buildFormRequest(path: String, params: Map<String, String>): HttpRequest =
+        VRoidHubApi.buildApiRequest(path, accessToken = null) {
+            header("Content-Type", "application/x-www-form-urlencoded")
+            POST(HttpRequest.BodyPublishers.ofString(params.entries.joinToString("&") { "${enc(it.key)}=${enc(it.value)}" }))
+        }
+
+    private fun enc(s: String): String = URLEncoder.encode(s, Charsets.UTF_8).replace("+", "%20")
 }

@@ -89,6 +89,7 @@ data class TokenResponse(
     val token_type: String = "",
     val expires_in: Int = 0,
     val refresh_token: String = "",
+    val scope: String = "",
 )
 
 data class AccountInfo(

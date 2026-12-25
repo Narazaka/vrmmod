@@ -4,6 +4,7 @@ import net.narazaka.vrmmod.VrmMod
 import net.narazaka.vrmmod.animation.AnimationConfig
 import net.narazaka.vrmmod.render.VrmPlayerManager
 import net.narazaka.vrmmod.vroidhub.*
+import net.minecraft.Util
 import net.minecraft.client.Minecraft
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -44,12 +45,6 @@ object MultiplayModelHandler {
             return
         }
 
-        var token = VRoidHubAuth.loadToken(configDir.toPath())
-        if (token == null) {
-            showLoginNotificationOnce()
-            return
-        }
-
         if (downloadingPlayers.contains(payload.playerUUID)) return
         downloadingPlayers.add(payload.playerUUID)
 
@@ -57,19 +52,12 @@ object MultiplayModelHandler {
         val scale = model.scale
         val normalMode = model.normalMode
 
-        CompletableFuture.supplyAsync {
-            // Refresh token if expired
-            if (token!!.isExpired) {
-                val refreshResult = VRoidHubAuth.refreshToken(vroidConfig, token!!.refreshToken)
-                refreshResult.onSuccess { newToken ->
-                    VRoidHubAuth.saveToken(configDir.toPath(), newToken)
-                    token = VRoidHubAuth.loadToken(configDir.toPath())
-                }.onFailure { e ->
-                    VrmMod.logger.error("VRoid Hub token refresh failed for multiplay download", e)
-                    return@supplyAsync null
-                }
+        CompletableFuture.supplyAsync({
+            val token = VRoidHubAuth.getValidToken(configDir.toPath(), vroidConfig).getOrElse { e ->
+                if (e is NotLoggedInException) mc.execute { showLoginNotificationOnce() }
+                else VrmMod.logger.error("Failed to get VRoid Hub token for multiplay download", e)
+                return@supplyAsync null
             }
-            val accessToken = token!!.accessToken
 
             // Check in-memory cache first
             val cached = multiplayModelCache[modelId]
@@ -78,14 +66,14 @@ object MultiplayModelHandler {
                 return@supplyAsync cached
             }
 
-            val vrmBytes = VRoidHubApi.downloadSharedModel(model.licenseId, accessToken, Long.MAX_VALUE).getOrElse { e ->
+            val vrmBytes = VRoidHubApi.downloadSharedModel(model.licenseId, token.accessToken, Long.MAX_VALUE).getOrElse { e ->
                 VrmMod.logger.error("Failed to download VRM for model {}", modelId, e)
                 return@supplyAsync null
             }
             multiplayModelCache[modelId] = vrmBytes
             VrmMod.logger.info("Multiplayer VRM downloaded and memory-cached: {} ({} bytes)", modelId, vrmBytes.size)
             vrmBytes
-        }.thenAccept { vrmBytes ->
+        }, Util.ioPool()).thenAccept { vrmBytes ->
             downloadingPlayers.remove(payload.playerUUID)
             if (vrmBytes != null) {
                 mc.execute {

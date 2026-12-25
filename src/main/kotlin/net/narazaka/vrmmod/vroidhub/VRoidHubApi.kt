@@ -21,6 +21,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipException
 
@@ -136,21 +137,30 @@ object VRoidHubApi {
         requestData(request, object : TypeToken<VRoidHubResponse<T>>() {}.type)
     }
 
-    private fun <T> requestData(request: HttpRequest, type: Type): T {
-        val response = send(request)
-        val json = response.body().use { body ->
-            if (response.statusCode() !in 200..299) throw apiError(response.statusCode())
-            readBody(body, Long.MAX_VALUE, API_BODY_TIMEOUT_MS).decodeToString()
-        }
-        val parsed: VRoidHubResponse<T>? = try {
-            gson.fromJson(json, type)
+    private fun <T> requestData(request: HttpRequest, type: Type): T =
+        requestJson<VRoidHubResponse<T>, T>(request, type) { it.data }
+
+    /** Fails if the body of the response is not JSON of [type], or if [extract] finds no usable value in it. */
+    internal fun <J, T> requestJson(request: HttpRequest, type: Type, extract: (J) -> T?): T {
+        val json = requestText(request)
+        val parsed: J? = try {
+            gson.fromJsonWithoutNulls(json, type)
         } catch (_: JsonParseException) {
             null
         }
-        return parsed?.data ?: throw IOException("Unexpected response body from VRoid Hub")
+        return parsed?.let(extract) ?: throw IOException("Unexpected response body from VRoid Hub")
     }
 
-    private fun buildApiRequest(
+    /** Returns the body of a 2xx response. */
+    internal fun requestText(request: HttpRequest): String {
+        val response = send(request)
+        return response.body().use { body ->
+            if (response.statusCode() !in 200..299) throw apiError(response.statusCode())
+            readBody(body, Long.MAX_VALUE, API_BODY_TIMEOUT_MS).decodeToString()
+        }
+    }
+
+    internal fun buildApiRequest(
         path: String,
         accessToken: String?,
         configure: HttpRequest.Builder.() -> Unit = {},
@@ -174,7 +184,7 @@ object VRoidHubApi {
         try {
             return future.get(headerTimeoutMs, TimeUnit.MILLISECONDS)
         } catch (e: ExecutionException) {
-            throw IOException(e.cause)
+            throw IOException("Could not connect to VRoid Hub", e.cause)
         } catch (_: TimeoutException) {
             abandon(future)
             throw HttpTimeoutException("Timed out waiting for response headers")
@@ -192,7 +202,10 @@ object VRoidHubApi {
     }
 
     private fun apiError(status: Int): VRoidHubException {
-        if (status == 429) autoRequestsPausedUntilMs = System.currentTimeMillis() + RATE_LIMIT_PAUSE_MS
+        if (status == 429) {
+            autoRequestsPausedUntilMs = System.currentTimeMillis() + RATE_LIMIT_PAUSE_MS
+            return VRoidHubException(status, "Too many requests to VRoid Hub. Please try again in a few minutes")
+        }
         return VRoidHubException(status, "VRoid Hub API returned $status")
     }
 
@@ -200,9 +213,12 @@ object VRoidHubApi {
     private fun readBody(body: InputStream, maxBytes: Long, timeoutMs: Long): ByteArray {
         // Closing makes a blocked read fail. It runs on the timer thread, as pool threads may all be blocked in reads.
         val timer = CompletableFuture.delayedExecutor(timeoutMs, TimeUnit.MILLISECONDS) { it.run() }
-        val abort = CompletableFuture.runAsync({ body.close() }, timer)
+        val timedOut = AtomicBoolean()
+        val abort = CompletableFuture.runAsync({ timedOut.set(true); body.close() }, timer)
         try {
             return decompressIfGzipped(body).use { readUpTo(it, maxBytes) }
+        } catch (e: IOException) {
+            throw if (timedOut.get()) HttpTimeoutException("Timed out while receiving the response") else e
         } finally {
             abort.cancel(false)
         }

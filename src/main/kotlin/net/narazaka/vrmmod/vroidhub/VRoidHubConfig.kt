@@ -7,6 +7,7 @@ import java.nio.file.Path
 data class VRoidHubConfig(
     val clientId: String = "",
     val clientSecret: String = "",
+    val scope: String = "multiplay default",
 ) {
     val isAvailable: Boolean get() = clientId.isNotBlank() && clientSecret.isNotBlank()
 
@@ -23,7 +24,7 @@ data class VRoidHubConfig(
             val file = configDir.resolve("vrmmod-vroidhub-secrets.json").toFile()
             if (file.exists()) {
                 try {
-                    val loaded = gson.fromJson(file.readText(), VRoidHubConfig::class.java)
+                    val loaded = gson.fromJsonWithoutNulls<VRoidHubConfig>(file.readText(), VRoidHubConfig::class.java)
                     if (loaded != null && loaded.isAvailable) {
                         return loaded
                     }

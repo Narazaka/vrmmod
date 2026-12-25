@@ -2,7 +2,10 @@ package net.narazaka.vrmmod.vroidhub
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import org.junit.jupiter.api.Assertions.fail
 import java.net.InetSocketAddress
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -41,9 +44,21 @@ class FakeVRoidHub : AutoCloseable {
         server.stop(0)
         executor.shutdownNow()
     }
+
+    private companion object {
+        init {
+            // Otherwise the body of a response arrives about 40 ms after its headers.
+            System.setProperty("sun.net.httpserver.nodelay", "true")
+        }
+    }
 }
 
 fun HttpExchange.respond(status: Int, body: ByteArray = ByteArray(0)) {
     sendResponseHeaders(status, if (body.isEmpty()) -1 else body.size.toLong())
     if (body.isNotEmpty()) responseBody.write(body)
 }
+
+fun Result<*>.failure(): Throwable = exceptionOrNull() ?: fail("Expected a failure")
+
+fun <T> withinSeconds(seconds: Long, block: () -> T): T =
+    assertTimeoutPreemptively<T>(Duration.ofSeconds(seconds)) { block() }

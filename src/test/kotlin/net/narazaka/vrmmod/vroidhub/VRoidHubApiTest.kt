@@ -9,7 +9,6 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -70,11 +69,6 @@ class VRoidHubApiTest {
 
     private fun gzip(data: ByteArray): ByteArray =
         ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(data) } }.toByteArray()
-
-    private fun Result<*>.failure(): Throwable = exceptionOrNull() ?: fail("Expected a failure")
-
-    private fun <T> withinSeconds(seconds: Long, block: () -> T): T =
-        assertTimeoutPreemptively<T>(Duration.ofSeconds(seconds)) { block() }
 
     @Test
     fun `failure kinds`() {
@@ -209,6 +203,7 @@ class VRoidHubApiTest {
         }
         val failure = withinSeconds(3) { VRoidHubApi.downloadModel("L1", "t", timeoutMs = 300).failure() }
         assertEquals(TRANSIENT, failureKind(failure))
+        assertEquals("Timed out while receiving the response", failure.message)
     }
 
     @Test
@@ -270,6 +265,15 @@ class VRoidHubApiTest {
         val license = VRoidHubApi.postDownloadLicenseMultiplay("t", "100").getOrThrow()
         assertEquals(DownloadLicense("L1", "100", "200", "x"), license)
         assertEquals(listOf(listOf("POST", "Bearer t", """{"character_model_id":"100"}""")), received)
+    }
+
+    @Test
+    fun `null in a response is the same as a missing value`() {
+        hub.handle("/api/hearts") {
+            it.respond(200, """{"data":[{"id":"1","name":null,"license":{"credit":null,"modification":"allow"}}],"error":null}""".toByteArray())
+        }
+        val expected = CharacterModel(id = "1", license = CharacterModelLicense(modification = "allow"))
+        assertEquals(listOf(expected), VRoidHubApi.getHearts("t").getOrThrow())
     }
 
     @Test
