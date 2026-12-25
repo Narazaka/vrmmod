@@ -78,11 +78,7 @@ object MultiplayModelHandler {
                 return@supplyAsync cached
             }
 
-            val downloadUrl = VRoidHubApi.getDownloadUrl(accessToken, model.licenseId).getOrElse { e ->
-                VrmMod.logger.warn("Download URL failed for model {}: {}", modelId, e.message)
-                return@supplyAsync null
-            }
-            val vrmBytes = VRoidHubApi.downloadVrm(downloadUrl).getOrElse { e ->
+            val vrmBytes = VRoidHubApi.downloadSharedModel(model.licenseId, accessToken, Long.MAX_VALUE).getOrElse { e ->
                 VrmMod.logger.error("Failed to download VRM for model {}", modelId, e)
                 return@supplyAsync null
             }

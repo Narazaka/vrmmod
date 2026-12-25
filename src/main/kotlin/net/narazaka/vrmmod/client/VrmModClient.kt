@@ -163,12 +163,7 @@ object VrmModClient {
                 return@supplyAsync null
             }
 
-            val downloadUrl = VRoidHubApi.getDownloadUrl(token.accessToken, license.id).getOrElse { e ->
-                VrmMod.logger.error("Failed to get download URL", e)
-                return@supplyAsync null
-            }
-
-            val vrmBytes = VRoidHubApi.downloadVrm(downloadUrl).getOrElse { e ->
+            val vrmBytes = VRoidHubApi.downloadModel(license.id, token.accessToken).getOrElse { e ->
                 VrmMod.logger.error("Failed to download VRM", e)
                 return@supplyAsync null
             }
