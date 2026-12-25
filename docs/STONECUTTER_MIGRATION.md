@@ -29,8 +29,11 @@ src/main/
 ├── kotlin/net/narazaka/vrmmod/
 │   ├── platform/          # ローダー別エントリポイント（Stonecutter条件分岐）
 │   │   ├── VrmModFabric.kt            # //? if fabric { ... //?}
+│   │   ├── VrmModFabricClient.kt      # 同上。クライアント専用
 │   │   ├── VrmModNeoForge.kt          # //? if neoforge { ... //?} (VCS版ではinactive)
+│   │   ├── VrmModNeoForgeClient.kt    # 同上。クライアント専用
 │   │   ├── VrmModForge.kt             # //? if forge { ... //?} (VCS版ではinactive)
+│   │   ├── VrmModForgeClient.kt       # 同上。クライアント専用
 │   │   └── VrmModMenuIntegration.kt   # //? if fabric { ... //?}
 │   ├── animation/         # 共通コード（条件分岐なし）
 │   ├── client/            # GUI（ほぼ共通、一部条件分岐）
@@ -284,6 +287,7 @@ afterEvaluate {
     loom.runConfigs.create("client2") {
         client()
         programArgs("--username=Player2")
+        runDir = rootProject.file("run/${stonecutter.current.version}-$loader-client2").relativeTo(projectDir).path
     }
 }
 ```
@@ -346,20 +350,20 @@ stonecutter {
 | `ModelAnnouncePayload.kt` | `CustomPacketPayload` vs プレーンデータクラス | `HAS_CUSTOM_PAYLOAD` |
 | `PlayerModelPayload.kt` | 同上 | `HAS_CUSTOM_PAYLOAD` |
 | `VrmModNetwork.kt` | `registerReceiver(c2s(), TYPE, CODEC)` vs `registerReceiver(Side.C2S, PACKET_ID)` | `HAS_CUSTOM_PAYLOAD` |
-| `VrmModServer.kt` | `sendToPlayer(player, payload)` vs `sendToPlayer(player, PACKET_ID, buf)` | `HAS_CUSTOM_PAYLOAD` |
-| `VrmModClient.kt` | `sendToServer(payload)` vs `sendToServer(PACKET_ID, buf)` | `HAS_CUSTOM_PAYLOAD` |
+| `VrmModNetwork.kt` | `sendToPlayer(player, payload)` vs `sendToPlayer(player, PACKET_ID, buf)` | `HAS_CUSTOM_PAYLOAD` |
+| `VrmModClientNetwork.kt` | `sendToServer(payload)` vs `sendToServer(PACKET_ID, buf)` | `HAS_CUSTOM_PAYLOAD` |
 | `VrmRenderer.kt` | `addVertex/setColor/setNormal` vs `vertex/color/normal/endVertex` | `HAS_NEW_VERTEX_API` |
 | `VrmRenderer.kt` | `poseStack.mulPose(Matrix4f)` vs 手動行列乗算 | `HAS_NEW_VERTEX_API` |
 | `VrmTextureManager.kt` | `ResourceLocation.fromNamespaceAndPath` vs コンストラクタ | `HAS_RESOURCE_LOCATION_FACTORY` |
 | `VrmRenderer.kt` | `ResourceLocation.withDefaultNamespace` vs コンストラクタ | `HAS_RESOURCE_LOCATION_FACTORY` |
 | `VrmFirstPersonRenderer.kt` | `BlockPos.containing` vs `BlockPos(Mth.floor(...))` | `HAS_BLOCKPOS_CONTAINING` |
 | `MixinHelper.kt` | 同上 | `HAS_BLOCKPOS_CONTAINING` |
-| `VrmModFabric.kt` | `context.tickCounter().getGameTimeDeltaPartialTick(false)` vs `context.tickDelta()` | `HAS_TICK_COUNTER` |
+| `VrmModFabricClient.kt` | `context.tickCounter().getGameTimeDeltaPartialTick(false)` vs `context.tickDelta()` | `HAS_TICK_COUNTER` |
 | `GameRendererMixin.java` | `blockInteractionRange()` vs `gameMode.getPickRange()` | `HAS_INTERACTION_RANGE` |
 | `VrmModScreen.kt` | `mouseScrolled(4 params)` vs `mouseScrolled(3 params)` | `HAS_NEW_VERTEX_API` |
 | `VrmSettingsList.kt` | コンストラクタ引数5個 vs 6個 | `HAS_CUSTOM_PAYLOAD` |
 | `VrmSettingsList.kt` | `getScrollbarPosition()` オーバーライド（1.20.x のみ） | `!HAS_CUSTOM_PAYLOAD` |
-| `VrmModForge.kt` | Forge エントリポイント（全体が `//? if forge { }` ） | `forge` |
+| `VrmModForge.kt`, `VrmModForgeClient.kt` | Forge エントリポイント（全体が `//? if forge { }` ） | `forge` |
 
 ---
 
@@ -577,7 +581,7 @@ Modrinth は 2025年6月に environment（client_side / server_side）をプロ�
 
 `"environment": "*"` に設定済み（`"client"` から変更）。理由:
 - `VrmMod.init()` でサーバー側のパケット登録（`VrmModNetwork.register()`）とプレイヤー切断ハンドラ（`VrmModServer.handlePlayerDisconnect()`）を実行
-- サーバー側でもロードされる必要がある
+- サーバー側でもロードされる必要がある。専用サーバーで `VrmMod.init()` を呼ぶには、これに加えて `main` の入口（`VrmModFabric`）が必要
 - Fabric Loader はこの値を見て mod をどの環境でロードするか決定する
 
 ### リリース手順

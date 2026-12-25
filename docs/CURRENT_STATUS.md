@@ -1,4 +1,4 @@
-# VRM Mod 現状と残課題（2026-03-29時点）
+# VRM Mod 現状と残課題（2026-12-25時点）
 
 ## 完成済み機能
 
@@ -139,13 +139,13 @@
 - MC のしゃがみ等のカメラ Y 変動はそのまま保持
 
 ### コンフィグ
-- `vrmmod.json`: localModelPath, animationDir, useVrmaAnimation, firstPersonMode, modelSource, vroidHubModelId
+- `vrmmod.json`: localModelPath, animationDir, useVrmaAnimation, firstPersonMode, modelSource, vroidHubModelId, vroidHubCacheTtlMinutes, shareOwnModel, showOtherPlayerModels, showR18Models, maxOtherPlayerModels, maxOtherPlayerModelMegabytes, vroidHubSelection（選んだモデルの記録。画面には出さない）
 - `vrmmod-animations.json`: states(階層型), transitions(階層フォールバック+ワイルドカード), weaponTags, headTracking, walkThreshold, runThreshold, avatarScale, matchMcEyeHeight, damageExpression, damageExpressionDuration, heldItemScale, heldItemOffset, heldItemFirstPerson, heldItemThirdPerson
 - 独自 GUI（`VrmModScreen` + `VrmSettingsList`）: スクロール可能なカテゴリ分け設定画面
-- カテゴリ: 一般（モデルソース、パス、アニメーション、一人称モード）、表示（アバタースケール/MC目線合わせ/アイテムスケール/位置/表示トグル）
+- カテゴリ: 一般（モデルソース、パス、アニメーション、一人称モード）、表示（アバタースケール/MC目線合わせ/アイテムスケール/位置/表示トグル）、マルチプレイ（共有/他の人の表示/R18/人数と容量の上限）、VRoid Hub（一覧のキャッシュ有効期間）
 - リセットボタン: アバタースケール/アイテムスケール/位置をデフォルト値に戻す
 - Mod Menu 統合（Fabric）、IConfigScreenFactory（NeoForge）
-- ライブリロード: 設定保存時にモデル即再読み込み
+- ライブリロード: 設定保存時に自分のモデルを即再読み込み
 - キーバインド: デフォルト未割当て
 - デフォルトステート/weaponTags のマージ: 新ステート追加時に既存設定を壊さない
 
@@ -272,35 +272,76 @@
 - `useShadeColorTint`: false（デフォルト）— MToon 影色ティント
 - `useDegenerateQuadRenderType`: false（デフォルト）— レガシー QUADS モード
 
-## マルチプレイ VRoid Hub モデル同期（2026-03-28実施）
+## マルチプレイ VRoid Hub モデル同期（2026-12-25実施）
 
 ### 概要
-- サーバー経由で各プレイヤーの VRoid Hub モデルIDとスケール値・法線モードを共有
-- 受信側が VRoid Hub API でモデルをダウンロードし表示
-- mod未導入サーバーではグレースフルデグラデーション（従来通り自分のVRMのみ）
+- サーバー経由で、各プレイヤーの VRoid Hub モデルのマルチプレイ用ライセンスと、スケール・法線モード・R18 かどうかを共有
+- VRM 本体は中継せず、見る側が VRoid Hub から直接ダウンロードする。見る側はログインも OAuth の設定も不要
+- 専用サーバーと LAN 公開（統合サーバー）で動く。LAN に公開していないシングルプレイでは、通知もライセンス発行もしない
+- mod未導入サーバーではグレースフルデグラデーション（従来通り自分のVRMのみ）。v0.1.0 とは接続だけでき、互いのモデルは見えない
+- 判断は Minecraft に依存しないクラス（`SharedModelRegistry`, `ModelShareState`, `OwnModelState`, `OtherPlayerModelTracker`）に置いて単体テストし、Minecraft・HTTP に触る側はその結果を実行する
 
 ### パケット設計
-- `ModelAnnouncePayload` (C2S): `vroidHubModelId`, `multiplayLicenseId`, `scale`, `normalMode`
-- `PlayerModelPayload` (S2C): `playerUUID`, `vroidHubModelId`, `multiplayLicenseId`, `scale`, `normalMode`
-- Architectury NetworkManager の `CustomPacketPayload` + `StreamCodec` で実装
+- `ModelAnnouncePayload` (C2S, `vrmmod:model_announce_v2`): `model`
+- `PlayerModelPayload` (S2C, `vrmmod:player_model_v2`): `playerUUID`, `model`
+- `model` は共通の `SharedModel?`: `modelId`, `versionId`, `licenseId`, `scale`, `normalMode`, `isR18`。`null` は「共有しているモデルなし」
+- ID は64文字までで、超えると復号エラー。1.21.x では通知が無視されるだけで、1.20.1 では送った本人が切断されうる。ID の形式 `[A-Za-z0-9_-]{1,64}` とスケール 0.05〜10 は `SharedModel.isValid()` で送信前・サーバー・見る側のそれぞれが検証し、不正なら `null` として扱う
 
-### サーバー側 (`VrmModServer`)
-- `ConcurrentHashMap<UUID, PlayerModelInfo>` でメモリ管理（永続化なし）
-- 初回アナウンス時のみ既存プレイヤーの一括送信、モデル変更時は変更者の情報のみブロードキャスト
-- プレイヤー切断時にマップ削除 + null ブロードキャスト（`PlayerEvent.PLAYER_QUIT`）
+### サーバー側 (`VrmModServer`, `SharedModelRegistry`)
+- `HashMap<UUID, SharedModel?>` でメモリ管理（永続化なし、サーバースレッドのみ）。値が `null` の項目は「MOD を入れているが共有モデルなし」
+- 配布先は通知を送ってきたプレイヤーだけ。MOD のない相手や v0.1.0 には送らない
+- 初回の通知のときだけ共有中の既存プレイヤー全員分を本人に送り、以降は変更者の情報のみブロードキャスト
+- プレイヤー切断時に項目を削除し、共有中だったら null をブロードキャスト（`PlayerEvent.PLAYER_QUIT`）。サーバー停止時に全消去（`LifecycleEvent.SERVER_STOPPED`）
 
-### クライアント側
-- **送信 (`VrmModClient.announceModel`)**: モデルロード完了後に `onLoaded` コールバックで呼び出し。`postDownloadLicenseMultiplay` でマルチプレイ用ライセンス取得を試み、失敗しても `license: null` で送信
-- **受信 (`MultiplayModelHandler`)**: `PlayerModelPayload` 受信 → VRoid Hub ダウンロード → `VrmPlayerManager.loadFromBytes` でロード → `cachedScale` オーバーライド
-- **ダウンロード方式**: マルチプレイ用ライセンス → 失敗時は自分の認証で通常ライセンス（publicモデルのみ）にフォールバック
-- **メモリキャッシュ**: ダウンロード済み VRM は `ConcurrentHashMap<String, ByteArray>` でメモリ上にのみ保持。ディスクには書かない（ダウンロード許可されていないモデルの永続化を防止）。セッション終了時にクリア
-- **未ログイン通知**: VRoid Hub 未ログイン時は初回のみチャットに通知
-- `VrmPlayerManager.loadFromBytes()`: `ByteArray` から直接パースするメソッド。`loadLocal` と内部実装 (`loadInternal`) を共有
+### 共有する側 (`ModelSharing`, `ModelShareState`)
+- 対応サーバー（`canServerReceive`）に入ったら、まず `null` を通知。共有しない人にも既存プレイヤーの一覧が届く
+- 1秒ごとに共有の条件を評価し、満たせばマルチプレイ用ライセンスを発行して通知、満たさなくなれば `null` を通知。同じモデルを読み込み直している間は前の通知を保つ
+- 条件: VRoid Hub のモデルを読み込み済み、`shareOwnModel` がオン、アプリとトークンの両方に `multiplay` スコープがある、共有してよいモデル、停止中でない
+- ライセンスはメモリに1件だけ保持。再接続やスケール変更では使い回し、モデルを選び直すと捨てる。期限の1時間前に再発行し、相手の表示は途切れない
+- 端末の時計がずれていても連続発行にならないよう、再発行は発行の1〜23時間後に収める（`licenseRenewAt`）
+- 共有していない理由（`ShareBlocker`）は VRoid Hub タブに表示。再ログインか選び直しで解決するものは起動ごとに1回、発行の停止はそのつどチャットにも通知
+
+### 利用許可の確認 (`VRoidHubSelection`)
+- モデルを選ぶたびに一覧を取り直し、`is_other_users_available` と、`avatarPermission`（VRM 1.0）または `characterization_allowed_user`（それ以外）の両方が許可のときだけ「許可あり」とする
+- 許可あり → 確認なしで共有。許可のない自分のモデル → `ConfirmScreen` で確認（Esc は「自分だけに表示」と同じ）。許可のない他人のモデル → 共有しない
+- 許可のない自分のモデルでも、`shareOwnModel` がオフか、アプリに `multiplay` スコープがなければ確認画面を出さない。このときと一覧を取り直せなかったときは未回答として記録し、共有しない
+- モデル ID・R18・共有してよいかを `vrmmod.json` の `vroidHubSelection` に記録。記録がないかモデル ID が違えば `api-cache.json` から判定し、そこにもなければ共有しない
+- R18 は `age_limit` の `is_r18` または `is_adult`
+
+### 見る側 (`MultiplayModelHandler`, `OtherPlayerModelTracker`)
+- 1秒ごとに、クライアントのレベルにいるプレイヤーのうち近い人から取得を始める。同時に2件（解析中を含む）、同じ人は1件まで。同じ人の取得開始は30秒以上空ける
+- 表示中と取得中の合計が `maxOtherPlayerModels` に達したら、近くにいない人のうち最後に見たのが最も古い人を破棄して枠を空ける。全員が近くにいるなら待つ
+- `showOtherPlayerModels` がオフの間は全員、`showR18Models` がオフの間は R18 モデルを対象から外し、表示中なら破棄する
+- 通知の変化: モデル・バージョン・法線モードが変われば破棄して取り直し、ライセンスだけなら表示を維持、スケールだけなら `cachedScale` に即反映
+- 期限内のトークンがあれば付けて取得し、401 / 403 ならトークンなしで1回取り直す。gzip 展開後のサイズが `maxOtherPlayerModelMegabytes` を超えた時点で打ち切る
+- アニメーションは同梱クリップと自分の `config/vrmmod-animations.json` を使い、スケールと法線モードだけ相手の値にする
+
+### 失敗時の扱い (`failureKind`)
+- 429: VRoid Hub への自動リクエストを5分止める（自分のモデル・共有・見る側で共通）。設定画面での操作は止めない
+- 通信エラー・408・5xx: 60秒後に再試行
+- 401: 自分のモデルと共有する側は、トークンを更新して1回再試行し、だめなら停止して再ログインを促す
+- その他の 4xx: 自分のモデルと共有する側は、停止してチャットで知らせる。自分のモデルの解析失敗も同じ
+- 見る側は、401・その他の 4xx・解析失敗・容量超過のとき、モデルかライセンスが変わるまで再試行しない。容量超過は、上限の設定を変えたときにも取り直す
+- 自分のモデルと共有する側の停止は、モデルの選び直し・再ログイン・設定の保存・ゲームの再起動で解除。再接続では解除しない
+
+### VRM を保存しない (`OwnVRoidHubModel`, `OwnModelState`)
+- VRM はディスクに書かない。自分のモデルは直近の1件だけメモリに保持し、設定の保存やサーバー移動では再取得しない。他プレイヤーの VRM のバイト列は読み込み後に保持しない
+- 起動ごとに1回ダウンロードし、オフラインでは表示できない
+- 起動時に、v0.1.0 が `cache/vrmmod/vroidhub/` に保存した `*.vrm` と `cache.json` を削除。モデル一覧の `api-cache.json` は残す
+
+### スコープとトークン (`VRoidHubAuth`)
+- 認可 URL のスコープは `vrmmod-vroidhub-secrets.json` の `scope`（省略時は `multiplay default`）。アプリに `multiplay` がなければ `default` にする
+- `scope` の記録がない v0.1.0 のトークンは `multiplay` なしとして扱い、再ログインを促す
+- トークンの更新は `getValidToken` / `withToken` に集約。同時に呼ばれても更新要求は1回
 
 ### 技術的知見
-- Architectury `NetworkManager.registerReceiver(s2c(), ...)` は内部で `registerS2CPayloadType` も行うため、事前の `registerS2CPayloadType` は不要（重複登録で `IllegalArgumentException`）
-- `VrmPlayerManager.loadLocal()` は非同期（`CompletableFuture` + render thread execute）。呼び出し直後に `get()` しても null。`onLoaded` コールバックパラメータを追加して解決
-- LANサーバーでは統合サーバーとクライアントが同一プロセスのため、パケットフォーマット変更時は両側のビルドを揃える必要あり
+- 切断時に Minecraft は `Minecraft.execute` の待ち行列を捨てる。通信の結果を `execute` で戻すと失われることがあるため、`CompletableFuture` を持っておき、毎秒の tick で回収する
+- Architectury `NetworkManager.registerReceiver(s2c(), ...)` は内部で `registerS2CPayloadType` も行うため、クライアントで先に `registerS2CPayloadType` を呼ばない（重複登録で `IllegalArgumentException`）
+- 専用サーバーでは S2C の型だけを `registerS2CPayloadType` で登録し（1.21.x のみ。1.20.1 は不要）、受信はクライアントの初期化（`VrmModClientNetwork.register()`）で登録する。Forge 1.20.1 の専用サーバーで S2C の受信を登録すると `NoSuchMethodError` で起動できない
+- Forge 1.20.1 の Architectury 9.2.14 では、`canPlayerReceive` が正規のクライアントでも false になる（クライアントが S2C ではなく C2S の ID 一覧を返すため）。サーバー側の判定には使えない。NeoForge 1.21.x では、型を登録していない相手に送ると例外になるため、`canPlayerReceive` で確認してから送る
+- Java 26 以降の `HttpRequest.timeout` は本体の受信までかかるため使わない。応答ヘッダーまでの待ち時間と本体の受信時間は `VRoidHubApi` で別々に制限する
+- `VrmPlayerManager` の読み込みは非同期（`CompletableFuture` + render thread execute）で、呼び出し直後に `get()` しても null。完了は `onLoaded` / `onFailed` で受ける。先に `unload` すると、どちらも呼ばれない
+- パケットの形式を変えるときは ID も新しくする。ID が同じままだと、版が混ざったときに復号エラーになる（1.20.1 では切断されうる）
 
 ## 残課題
 
@@ -309,9 +350,11 @@
 2. **LookAt（視線追従）**: VRM 1.0 spec の lookAt 実装
 3. **名札位置調整**: VRMモデルの頭の高さに合わせたオフセット
 4. **一人称カメラ位置改善**: 下を向くと身体内部が見える問題（首の内部が見える）
+5. **壊れた VRM の検査**: `VrmParser` が不正な構造の VRM を検査していない。描画時の例外や読み込みの停止が起きうる（他プレイヤーのモデルでも同じ）
+6. **VRoid Hub 同期の実機確認**: `2026-12-25-vroidhub-multiplay-license-design.md` の「実機での確認」の表が未実施
 
 ### 低優先
-5. **MToon カスタムシェーダー**: 設計ブレインストーミング途中。以下が合意済み:
+7. **MToon カスタムシェーダー**: 設計ブレインストーミング途中。以下が合意済み:
    - **バニラ + Iris 両対応**: バニラ環境ではカスタム RenderType + フラグメントシェーダー、Iris 環境では shader pack として実装。Iris の有無で分岐
    - **スコープ**: まず A（コア機能のみ）から。baseColor/shadeColor の2色トゥーン + shadingToonyFactor + shadingShiftFactor。パラメータは既にパース済み（`VrmExtensionParser.parseMtoonMaterials`、`VrmMtoonMaterial` data class）
    - **RenderType 方式**: 既存シェーダー名上書きではなく、カスタムシェーダー名の RenderType を作成（VRM モデルだけに MToon が適用される、他エンティティに影響しない）
@@ -320,10 +363,10 @@
    - **影色ティント（既存）**: `useShadeColorTint` オプションは頂点カラーに shadeColor を直接設定する方式だが、乗算パイプライン（`texture × vertexColor × lighting`）の制約で影部分だけの色制御は不可能。効果は限定的で微妙。MToon シェーダー実装後は不要になる可能性あり
    - **将来拡張 B**: shadeMultiplyTexture、matcap、rim light、outline
    - **将来拡張 C**: MToon 1.0 フル準拠（emissive、UV animation、transparentWithZWrite 等）
-6. **特殊メッシュの描画破綻**: `Cynthia_Maya_VRM_チアリーダー.vrm` のポンポンメッシュのみがノイズ状に描画される
-7. **Vivecraft IK**: VR 一人称、3点IK
-8. **パフォーマンス最適化**: GPU スキニング、多人数時のFPS
-9. **デバッグテスト整理**: MorphTargetDebugTest, VrmaAnalysisTest, MtoonAnalysisTest, VrmV0DiagnosticTest, JglTFPoCTest, VrmV0CoordinateTest の整理・不要import除去
+8. **特殊メッシュの描画破綻**: `Cynthia_Maya_VRM_チアリーダー.vrm` のポンポンメッシュのみがノイズ状に描画される
+9. **Vivecraft IK**: VR 一人称、3点IK
+10. **パフォーマンス最適化**: GPU スキニング、多人数時のFPS
+11. **デバッグテスト整理**: MorphTargetDebugTest, VrmaAnalysisTest, MtoonAnalysisTest, VrmV0DiagnosticTest, JglTFPoCTest, VrmV0CoordinateTest の整理・不要import除去
 
 ### 完了済み（以前の残課題）
 - ~~README / ドキュメント~~: README.md / README.en.md 作成済み
@@ -340,7 +383,8 @@
 - `2026-03-27-held-item-rendering-design.md` — アイテム手持ち描画
 - `2026-03-27-animation-mirror-design.md` — アニメーション左右反転
 - `2026-03-27-settings-scroll-categories-design.md` — 設定画面スクロール・カテゴリ
-- `2026-03-27-multiplayer-vroidhub-sync-design.md` — マルチプレイ VRoid Hub モデル同期
+- `2026-03-27-multiplayer-vroidhub-sync-design.md` — マルチプレイ VRoid Hub モデル同期（旧設計。`2026-12-25-vroidhub-multiplay-license-design.md` に置き換え）
+- `2026-12-25-vroidhub-multiplay-license-design.md` — VRoid Hub マルチプレイ用ライセンス対応
 
 ### 計画書 (`docs/superpowers/plans/`)
 - `2026-03-24-vrm-mod-mvp.md` — MVP計画
@@ -351,12 +395,18 @@
 - `2026-03-27-animation-mirror.md` — mirror 実装
 - `2026-03-27-settings-scroll-categories.md` — 設定画面改善
 - `2026-03-27-code-review-fixes.md` — コードレビュー修正
-- `2026-03-27-multiplayer-vroidhub-sync.md` — マルチプレイ VRoid Hub 同期
+- `2026-03-27-multiplayer-vroidhub-sync.md` — マルチプレイ VRoid Hub 同期（旧設計）
+- `2026-12-25-vroidhub-multiplay-license.md` — VRoid Hub マルチプレイ用ライセンス対応
 
 ## 開発環境メモ
 - `minecraft-dev-mcp` MCP サーバー: MC 1.21.4 mojmap でインデックス済み（`search_indexed` で高速検索可能）
 - `analyze_mixin` でMixin の妥当性検証が可能
 - マルチプレイテスト: `./gradlew "1.21.4-fabric:runClient2"` で Player2 として起動。LANに公開で同一PC上テスト可能
+  - `runClient` とは別の実行フォルダー（`run/<版>-<ローダー>-client2`）を使うので、設定もトークンも別になる。片方だけ未ログインにして試せる
+  - `1.20.1-forge:runClient2` は Gradle のタスク依存の検査（`generatePackMCMetaJson`）で起動できない。`-x :1.20.1-forge:generatePackMCMetaJson` を付けると起動する
+- 専用サーバー側の初期化の確認: `./gradlew :1.20.1-forge:runGameTestServer :1.21.4-fabric:runGameTestServer :1.21.1-neoforge:runGameTestServer --continue`。Minecraft EULA への同意は不要
+  - `Registering VRM mod network packets` が出て、`Failed to create mod instance` と `NoSuchMethodError` が出なければよい
+  - テストを1つも登録していないため、Fabric 1.21.4 と NeoForge 1.21.1 は `No test functions were given!` で終わり、Forge 1.20.1 はサーバーが起動して正常終了する。Gradle の成否も Fabric だけ失敗になるので、ログで判断する
 - ビルド構成: Stonecutter フラットレイアウト（単一 `src/`）。詳細は `docs/STONECUTTER_MIGRATION.md`
 - git worktree: `.worktrees/` ディレクトリ（gitignore済み）。作業時はpwdをworktreeに移動してフルパスを避ける
 

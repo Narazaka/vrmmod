@@ -32,14 +32,46 @@ Download the JAR for your Minecraft version from [Releases](https://github.com/N
 
 You can load and use models directly from [VRoid Hub](https://hub.vroid.com/). Authenticate via the VRoid Hub tab in the settings screen to browse and select from your own models or models you've liked.
 
+If your own OAuth app (`config/vrmmod-vroidhub-secrets.json`) does not have the `multiplay` scope, add `"scope": "default"` to that file to use everything except model sharing.
+
 ### Multiplayer Sync
 
-When the server also has this mod installed, each player's VRoid Hub model is visible to other players.
+When the server also has this mod installed, each player's VRoid Hub model is visible to other players. This works on dedicated servers and in worlds opened to LAN.
 
-- You must be logged in to VRoid Hub to see other players' models
-- Models that do not allow use by other users on VRoid Hub will not be visible to other players
+- Install the same version of this mod on both the server and the clients. You can still connect if some players or the server use v0.1.0, but players on v0.1.0 and players on newer versions cannot see each other's models. If the server uses v0.1.0, players on newer versions cannot see each other's models either
+- The server also needs the dependencies (except Mod Menu)
 - If the server does not have the mod, only your own model is displayed as usual
+- VRoid Hub models are not saved to disk. They are downloaded each time you launch the game, so they cannot be displayed offline
 - Animations are computed locally on each client. Players performing the same actions will see the same animations, but slight timing and physics differences may occur
+
+#### Seeing Other Players' Models
+
+- You do not need to log in to VRoid Hub
+- Models are loaded starting with the nearest player. Players appear with their normal skin until their model is loaded
+
+#### Sharing Your Model
+
+- Log in to VRoid Hub and select a model to show it to players on the same server. If you updated from v0.1.0, log out and back in once from the VRoid Hub tab
+- When you share a model, the model data is sent to the computers of players on the same server. This cannot be undone
+- To stop sharing, turn off "Share my model" in the settings
+- Models that allow both use by other users and avatar use by everyone on VRoid Hub are shared without confirmation
+- Your other models are shared only if you choose "Share" on the confirmation screen shown when you select them. Your answer is saved and also applies to other servers you join
+- Other people's models without these permissions are not shared and are only shown to you
+- To change your answer, or after changing the permissions on VRoid Hub, select the same model again
+- Local `.vrm` files are not shared
+- If your model is not shared because of your settings, login or permissions, the reason is shown in the VRoid Hub tab. Nothing is shown there if the server does not have the mod or for temporary connection errors
+
+#### Multiplayer Settings
+
+These can be changed in the "Multiplayer" category of the settings screen or in `config/vrmmod.json`.
+
+| Setting | Key | Default | Range | Description |
+|---------|-----|---------|-------|-------------|
+| Share my model | `shareOwnModel` | `true` | `true` / `false` | Shows your VRoid Hub model to players on the same server |
+| Show other players' models | `showOtherPlayerModels` | `true` | `true` / `false` | If `false`, other players appear with their normal skin |
+| Show R18 models | `showR18Models` | `false` | `true` / `false` | Shows other players' models rated R18. Whether a model is R18 is reported by the other player's client |
+| Max models shown | `maxOtherPlayerModels` | `10` | 0-100 | Nearest players first |
+| Max size per model (MB) | `maxOtherPlayerModelMegabytes` | `50` | 1-500 | Larger models are not shown. Changes apply from the next download and do not affect models already shown |
 
 ## Features
 
@@ -115,7 +147,7 @@ Settings can be changed via the **GUI** (mod settings screen) or by directly edi
 - **GUI**: Open from the in-game mod settings (via Mod Menu on Fabric, or the mod list on NeoForge)
 - **Keybind**: Assign the unbound "VRM Config" keybind to any key to open the settings screen directly
 
-Basic settings are saved to `config/vrmmod.json`, and animation settings to `config/vrmmod-animations.json`. Changes made via the GUI reload the model immediately.
+Basic settings are saved to `config/vrmmod.json`, and animation settings to `config/vrmmod-animations.json`. Saving in the GUI reloads your own model immediately.
 
 ### Animation Settings (`config/vrmmod-animations.json`)
 
